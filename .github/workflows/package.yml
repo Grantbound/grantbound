@@ -139,7 +139,7 @@ jobs:
               outputSchema: { type: 'object' },
               sideEffects: ['external'],
               risk: 'high',
-              confirmation: 'explicit',
+              confirmation: reverseCapability ? 'explicit' : 'none',
               idempotency: 'supported',
               reversibility: reverseCapability ? 'reversible' : 'irreversible',
               reverseCapability,
@@ -192,6 +192,7 @@ jobs:
             assert.equal(rev1.status, 'succeeded');
             const rev2 = await gb2.reverse(rec.id, { subject: alice, context: {} });
             assert.equal(rev2.status, 'denied');
+            assert.equal(rev2.decision.reasonCode, 'RECEIPT_ALREADY_REVERSED');
 
             // Revoke grant bumps policy version
             const verBefore = await persistence.policyVersion();
