@@ -601,7 +601,7 @@ export class PostgresPersistence implements GrantboundPersistence {
       `update gb_receipts
        set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, provenance = null, reversible_by = null, confirmation = null, scrubbed = true
        where capability_id = $1
-          or (resource_refs is not null and exists (
+          or (jsonb_typeof(resource_refs) = 'array' and exists (
             select 1 from jsonb_array_elements(resource_refs) elem where elem->>'id' = $1
           ))
        returning id`,
