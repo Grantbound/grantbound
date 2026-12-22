@@ -18,7 +18,11 @@ export interface SqlClient {
 
 const clientTxQueues = new WeakMap<SqlClient, Promise<void>>();
 
-async function inSqlTransaction(db: SqlClient, work: (tx: SqlClient) => Promise<void>): Promise<void> {
+async function inSqlTransaction(
+  db: SqlClient,
+  work: (tx: SqlClient) => Promise<void>,
+  options?: { immediate?: boolean },
+): Promise<void> {
   if (typeof db.connect === 'function') {
     const conn = await db.connect();
     try {
@@ -44,7 +48,7 @@ async function inSqlTransaction(db: SqlClient, work: (tx: SqlClient) => Promise<
   clientTxQueues.set(db, tail);
   await prev.catch(() => {});
   try {
-    await db.query('begin');
+    await db.query(options?.immediate ? 'begin immediate' : 'begin');
     try {
       await work(db);
       await db.query('commit');
@@ -727,6 +731,7 @@ create table if not exists gb_receipts (
 create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
 create index if not exists gb_receipts_capability_time on gb_receipts(capability_id, created_at desc);
 create index if not exists gb_receipts_request on gb_receipts(request_id);
+create unique index if not exists gb_receipts_seq_unique on gb_receipts(seq) where seq is not null;
 create index if not exists gb_policies_resource_priority on gb_policies(resource_id, priority desc);
 create index if not exists gb_grants_recipient_expiry on gb_delegation_grants(to_subject_id, expires_at);
 create index if not exists gb_prepared_expires on gb_prepared_actions(expires_at);
@@ -947,6 +952,12 @@ export async function migrateSqliteGrantboundSchema(handle: NodeSqliteHandle): P
         create index if not exists gb_receipts_capability_time on gb_receipts(capability_id, created_at desc);
         create index if not exists gb_receipts_request on gb_receipts(request_id);
       `);
+      const dupSeq = await handle.client.query<{ dups: number | bigint }>(
+        'select count(*) as dups from (select seq from gb_receipts where seq is not null group by seq having count(*) > 1)',
+      );
+      if (Number(dupSeq.rows[0]?.dups ?? 0) === 0) {
+        handle.exec('create unique index if not exists gb_receipts_seq_unique on gb_receipts(seq) where seq is not null;');
+      }
       const rows = await handle.client.query<{ id: string; capability_id: string }>('select id, capability_id from gb_receipts where operation is null or operation = \'\'');
       for (const row of rows.rows) {
         await handle.client.query('update gb_receipts set operation = ? where id = ?', [operationFromCapabilityId(row.capability_id), row.id]);
@@ -1204,7 +1215,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
           createdAt,
         ],
       );
-    });
+    }, { immediate: true });
   }
 
   async receipts(query: { requestId?: string; actorId?: string; capability?: string; status?: Receipt['status']; limit?: number; offset?: number } = {}): Promise<Receipt[]> {

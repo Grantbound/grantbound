@@ -371,24 +371,56 @@ export class PersistentReceiptSink implements ReceiptSink {
   }
 
   async appendWithSigner(receipt: Receipt, signer?: (receipt: Receipt) => string | Promise<string>): Promise<void> {
+    const isSeqConflictOrBusy = (err: unknown): boolean => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return /UNIQUE constraint failed:.*gb_receipts\.seq|gb_receipts_seq_unique|SQLITE_BUSY|database is locked/i.test(msg);
+    };
+
+    const refreshChainHead = async (): Promise<void> => {
+      const recent = await this.persistence.receipts({ limit: 25 });
+      let maxSeq = this.nextSeq;
+      let headHash = this.lastHash;
+      for (const r of recent) {
+        if (typeof r.seq === 'number' && r.seq > maxSeq) {
+          maxSeq = r.seq;
+          if (r.eventHash) headHash = r.eventHash;
+        }
+      }
+      this.nextSeq = maxSeq;
+      this.lastHash = headHash;
+    };
+
     const task = this.appendChain.then(async () => {
       const prevLastHash = this.lastHash;
       const prevNextSeq = this.nextSeq;
-      let assignedChain = false;
-      if (this.hashChain && !receipt.eventHash) {
-        const seq = this.nextSeq + 1;
-        const prevHash = this.lastHash;
-        receipt.seq = seq;
-        receipt.prevHash = prevHash;
-        receipt.eventHash = computeReceiptHash(receipt, prevHash);
-        assignedChain = true;
-      }
+      const shouldAssignChain = this.hashChain && !receipt.eventHash;
+      const maxAttempts = shouldAssignChain ? 12 : 1;
+
       try {
-        if (signer) {
-          receipt.signature = await signer(receipt);
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          if (shouldAssignChain) {
+            const seq = this.nextSeq + 1;
+            const prevHash = this.lastHash;
+            receipt.seq = seq;
+            receipt.prevHash = prevHash;
+            receipt.eventHash = computeReceiptHash(receipt, prevHash);
+          }
+          if (signer) {
+            receipt.signature = await signer(receipt);
+          }
+          try {
+            await this.persistence.appendReceipt(receipt);
+            break;
+          } catch (error) {
+            if (shouldAssignChain && attempt < maxAttempts && isSeqConflictOrBusy(error)) {
+              await new Promise(r => setTimeout(r, 5 + Math.floor(Math.random() * 20)));
+              await refreshChainHead();
+              continue;
+            }
+            throw error;
+          }
         }
-        await this.persistence.appendReceipt(receipt);
-        if (assignedChain) {
+        if (shouldAssignChain) {
           this.nextSeq = receipt.seq!;
           this.lastHash = receipt.eventHash!;
         } else if (receipt.eventHash) {

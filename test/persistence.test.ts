@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   openNodeSqlite,
   SqliteGrantboundPersistence,
+  PersistentReceiptSink,
+  verifyReceiptChain,
   GRANTBOUND_SQLITE_SCHEMA,
   GRANTBOUND_SQLITE_V0_2_RECEIPTS_SCHEMA,
   migrateSqliteGrantboundSchema,
@@ -248,4 +253,91 @@ test('postgres persistence: scrubReceiptsForResource issues a single SQL update 
   assert.match(calls[0]!.sql, /update gb_receipts\s+set result_summary = null/i);
   assert.match(calls[0]!.sql, /confirmation = null/i);
 });
+
+test('sqlite persistence: two independent PersistentReceiptSink connections sharing one DB file never fork gb_receipts.seq', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gb-seq-race-'));
+  const dbPath = join(dir, 'receipts.db');
+  const h1 = openNodeSqlite(dbPath);
+  h1.exec(GRANTBOUND_SQLITE_SCHEMA);
+  const h2 = openNodeSqlite(dbPath);
+  try {
+    const p1 = new SqliteGrantboundPersistence(h1.client);
+    const p2 = new SqliteGrantboundPersistence(h2.client);
+    const sink1 = new PersistentReceiptSink(p1);
+    const sink2 = new PersistentReceiptSink(p2);
+    await sink1.hydrate();
+    await sink2.hydrate();
+
+    const makeRec = (id: string, actor: string): Receipt => ({
+      id,
+      status: 'succeeded',
+      actor: { id: actor, type: 'agent' },
+      capability: 'workspace.read',
+      operation: 'execute',
+      decision: {
+        requestId: `req-${id}`,
+        effect: 'allow',
+        reasonCode: 'POLICY_ALLOW',
+        matchedPolicies: ['p1'],
+        obligations: [],
+        policyVersion: 'policy-1',
+      },
+      createdAt: '2026-12-22T00:00:00.000Z',
+    });
+
+    // 1. Interleaved writes from two independent handles with stale in-memory chain heads
+    await sink1.append(makeRec('r-a1', 'agent:p1'));
+    await sink2.append(makeRec('r-b1', 'agent:p2')); // stale seq=1 -> hits UNIQUE(seq), refreshes to seq=2
+    await sink1.append(makeRec('r-a2', 'agent:p1')); // stale seq=2 -> hits UNIQUE(seq), refreshes to seq=3
+    await sink2.append(makeRec('r-b2', 'agent:p2')); // stale seq=3 -> hits UNIQUE(seq), refreshes to seq=4
+
+    const all4 = (await p1.receipts({ limit: 50 })).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+    assert.equal(all4.length, 4);
+    assert.deepEqual(all4.map(r => r.seq), [1, 2, 3, 4]);
+    assert.equal(verifyReceiptChain(all4).valid, true);
+
+    // 2. Two real concurrent OS processes racing on the same SQLite DB file
+    const { spawn } = await import('node:child_process');
+    const distIndexUrl = new URL('../src/index.js', import.meta.url).href;
+    const workerCode = `
+      import { openNodeSqlite, SqliteGrantboundPersistence, PersistentReceiptSink } from ${JSON.stringify(distIndexUrl)};
+      const [dbPath, prefix] = process.argv.slice(1);
+      const h = openNodeSqlite(dbPath);
+      const p = new SqliteGrantboundPersistence(h.client);
+      const sink = new PersistentReceiptSink(p);
+      await sink.hydrate();
+      for (let i = 1; i <= 6; i++) {
+        await sink.append({
+          id: prefix + '-' + i,
+          status: 'succeeded',
+          actor: { id: 'agent:' + prefix, type: 'agent' },
+          capability: 'workspace.read',
+          operation: 'execute',
+          decision: { requestId: 'req-' + prefix + '-' + i, effect: 'allow', reasonCode: 'POLICY_ALLOW', matchedPolicies: ['p1'], obligations: [], policyVersion: 'policy-1' },
+          createdAt: new Date().toISOString(),
+        });
+      }
+      h.close();
+    `;
+    const runWorker = (prefix: string) => new Promise<void>((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode, dbPath, prefix], { stdio: 'pipe' });
+      let stderr = '';
+      child.stderr.on('data', d => { stderr += String(d); });
+      child.on('exit', code => code === 0 ? resolve() : reject(new Error(`worker ${prefix} exited ${code}: ${stderr}`)));
+    });
+
+    await Promise.all([runWorker('procA'), runWorker('procB')]);
+
+    const all16 = (await p1.receipts({ limit: 50 })).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+    assert.equal(all16.length, 16);
+    assert.deepEqual(all16.map(r => r.seq), Array.from({ length: 16 }, (_, i) => i + 1));
+    const check = verifyReceiptChain(all16);
+    assert.equal(check.valid, true, `Expected unbroken 16-receipt multi-process chain, got: ${JSON.stringify(check)}`);
+  } finally {
+    h1.close();
+    h2.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
