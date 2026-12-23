@@ -15,9 +15,11 @@ import inspect
 import json
 import logging
 import math
+import random
 import re
 import secrets
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict, Union, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, Protocol, TypedDict, Union, runtime_checkable
+from urllib.parse import urlsplit
 import uuid
 
 if TYPE_CHECKING:
@@ -152,12 +154,13 @@ class _AwaitableVoid:
 
     __slots__ = ("_awaitable",)
 
-    def __init__(self, awaitable: Awaitable[None] | None = None) -> None:
+    def __init__(self, awaitable: Awaitable[None] | Callable[[], Awaitable[None]] | None = None) -> None:
         self._awaitable = awaitable
 
     def __await__(self):
         if self._awaitable is not None:
-            return self._awaitable.__await__()
+            target = self._awaitable() if callable(self._awaitable) else self._awaitable
+            return target.__await__()
 
         async def _noop() -> None:
             return None
@@ -651,6 +654,7 @@ class AuthorizedCapability:
     reversibility: ReversibilityMode | None = None
     ui_hints: UiHints | None = None
     action_token: str | None = None
+    provenance_tags: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return _strip_none(
@@ -667,6 +671,7 @@ class AuthorizedCapability:
                 "uiHints": self.ui_hints.to_dict() if self.ui_hints is not None else None,
                 "obligations": copy.deepcopy(self.obligations),
                 "actionToken": self.action_token,
+                "provenanceTags": list(self.provenance_tags) if self.provenance_tags is not None else None,
             }
         )
 
@@ -803,6 +808,7 @@ class DelegationGrant:
     scope: Scope | None = None
     purpose: str | None = None
     obligations: list[Obligation] | None = None
+    provenance: list[str] | None = None
     parent_grant_id: str | None = None
     max_depth: int | None = None
 
@@ -817,6 +823,7 @@ class DelegationGrant:
                 "scope": copy.deepcopy(self.scope) if self.scope is not None else None,
                 "purpose": self.purpose,
                 "obligations": copy.deepcopy(self.obligations) if self.obligations is not None else None,
+                "provenance": list(self.provenance) if self.provenance else None,
                 "expiresAt": self.expires_at,
                 "parentGrantId": self.parent_grant_id,
                 "maxDepth": self.max_depth,
@@ -832,6 +839,7 @@ class DelegationGrant:
         raw_ops = data.get("operations", [])
         raw_scope = data.get("scope")
         raw_obs = data.get("obligations")
+        raw_prov = data.get("provenance")
         raw_md = data.get("maxDepth", data.get("max_depth"))
         return cls(
             id=str(data["id"]),
@@ -842,6 +850,7 @@ class DelegationGrant:
             scope=copy.deepcopy(raw_scope) if raw_scope is not None else None,
             purpose=data.get("purpose"),
             obligations=copy.deepcopy(raw_obs) if raw_obs is not None else None,
+            provenance=[str(t) for t in raw_prov if isinstance(t, str)] if isinstance(raw_prov, list) else None,
             expires_at=str(data.get("expiresAt", data.get("expires_at", ""))),
             parent_grant_id=data.get("parentGrantId", data.get("parent_grant_id")),
             max_depth=int(raw_md) if raw_md is not None else None,
@@ -890,6 +899,7 @@ class Receipt:
     scrubbed: bool | None = None
     seq: int | None = None
     prev_hash: str | None = None
+    content_hash: str | None = None
     event_hash: str | None = None
     signature: str | None = None
 
@@ -915,6 +925,7 @@ class Receipt:
                 "scrubbed": True if self.scrubbed else None,
                 "seq": self.seq,
                 "prevHash": self.prev_hash,
+                "contentHash": self.content_hash,
                 "eventHash": self.event_hash,
                 "signature": self.signature,
                 "createdAt": self.created_at,
@@ -949,6 +960,7 @@ class Receipt:
             scrubbed=True if data.get("scrubbed") else None,
             seq=int(raw_seq) if raw_seq is not None else None,
             prev_hash=data.get("prevHash", data.get("prev_hash")),
+            content_hash=data.get("contentHash", data.get("content_hash")),
             event_hash=data.get("eventHash", data.get("event_hash")),
             signature=data.get("signature"),
             created_at=str(data.get("createdAt", data.get("created_at", ""))),
@@ -1066,6 +1078,7 @@ class PreparedReadResult:
 class ExecuteWithResult:
     receipt: Receipt
     result: Any = None
+    provenance_tags: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1094,6 +1107,7 @@ class ResourceEvent:
     resource: ResourceRef
     type: str
     data: Any = None
+    provenance_tags: list[str] | None = None
 
 
 @dataclass
@@ -1145,14 +1159,170 @@ SENSITIVITY_RANK: dict[Sensitivity, int] = {
 }
 
 MAX_SAFE_REGEX_LENGTH = 256
+MAX_REGEX_INPUT_LENGTH = 4096
 MAX_PREPARED_ENTRIES = 2048
 MAX_CONSUMED_PREPARED = 4096
 MAX_IDEMPOTENCY_ENTRIES = 4096
 MAX_RATE_LIMIT_KEYS = 4096
 MAX_BUDGET_KEYS = 4096
 DEFAULT_PREPARED_TTL_MS = 15 * 60_000
+MAX_APPROVAL_TOKEN_TTL_MS = 24 * 60 * 60_000
 MAX_ACTION_TOKENS = 4096
+MAX_ACTION_TOKENS_PER_SUBJECT = 1024
 MAX_MCP_SUBSCRIPTIONS = 1024
+MAX_MCP_SUBSCRIPTIONS_PER_SUBJECT = 64
+MAX_REVERSED_RECEIPTS = 16_384
+
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_BIDI_CONTROL_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+_ZERO_WIDTH_SPOOF_RE = re.compile(r"[\u200b-\u200d\ufeff\u2060-\u2064\u00ad\u034f\u180e\U000e0000-\U000e007f]")
+_DANGEROUS_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_SAFE_TAG_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,47}$")
+_SAFE_NONCE_RE = re.compile(r"^[a-zA-Z0-9_-]{6,64}$")
+
+
+def _has_control_chars(value: str) -> bool:
+    return bool(_CONTROL_CHAR_RE.search(value))
+
+
+def sanitize_tool_text(text: str, max_length: int = 2048) -> str:
+    """Strip ANSI escape sequences, Unicode BiDi overrides, zero-width spoofing characters,
+    and dangerous control characters from untrusted tool descriptions/schemas/output text."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = _ANSI_ESCAPE_RE.sub("", text)
+    cleaned = _BIDI_CONTROL_RE.sub("", cleaned)
+    cleaned = _ZERO_WIDTH_SPOOF_RE.sub("", cleaned)
+    cleaned = _DANGEROUS_CONTROL_RE.sub("", cleaned)
+    if _is_finite_number(max_length) and max_length > 0 and len(cleaned) > int(max_length):
+        return cleaned[: int(max_length)]
+    return cleaned
+
+
+def wrap_untrusted_data(
+    text: str,
+    *,
+    source: str | None = None,
+    tag: str | None = None,
+    nonce: str | None = None,
+    max_length: int | None = None,
+) -> str:
+    """Wrap untrusted external content inside randomized nonce-delimited tags so downstream LLM prompts
+    maintain a hard structural boundary and colliding closing tags cannot break out."""
+    raw_tag = tag if (isinstance(tag, str) and _SAFE_TAG_NAME_RE.match(tag)) else "untrusted_data"
+    raw_nonce = nonce if (isinstance(nonce, str) and _SAFE_NONCE_RE.match(nonce)) else secrets.token_hex(12)
+    cleaned = _DANGEROUS_CONTROL_RE.sub("", _BIDI_CONTROL_RE.sub("", text)) if isinstance(text, str) else ""
+    if max_length is not None and _is_finite_number(max_length) and max_length > 0 and len(cleaned) > int(max_length):
+        cleaned = cleaned[: int(max_length)]
+    boundary_re = re.compile(rf"<(/?{re.escape(raw_tag)})(?=[\s>/]|$)", re.IGNORECASE)
+    escaped = boundary_re.sub(r"&lt;\1", cleaned)
+    source_attr = ""
+    if isinstance(source, str) and len(source) > 0:
+        safe_source = sanitize_tool_text(source, 256)
+        safe_source = (
+            safe_source.replace("&", "&amp;")
+            .replace('"', "&quot;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+        if safe_source:
+            source_attr = f' source="{safe_source}"'
+    return f'<{raw_tag} nonce="{raw_nonce}"{source_attr}>{escaped}</{raw_tag}>'
+
+
+def _is_untrusted_tag_name(tag: str) -> bool:
+    return (
+        tag in ("untrusted_external", "external_input", "untrusted")
+        or tag.startswith("untrusted_")
+        or tag.startswith("external_")
+    )
+
+
+def _merge_provenance(*lists: Sequence[str] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for lst in lists:
+        if not isinstance(lst, (list, tuple)):
+            continue
+        for tag in lst:
+            if isinstance(tag, str) and len(tag) > 0 and tag not in seen:
+                seen.add(tag)
+                out.append(tag)
+    return out
+
+
+class TaintTracker:
+    """Monotonic provenance/taint accumulator for a run or session.
+    Tags can ONLY be added and can NEVER be removed or cleared."""
+
+    def __init__(self, initial_tags: Sequence[str] | None = None) -> None:
+        self._accumulated: list[str] = []
+        self._seen: set[str] = set()
+        if initial_tags is not None:
+            self.add(initial_tags)
+
+    def add(self, tags: str | Sequence[str]) -> TaintTracker:
+        items = [tags] if isinstance(tags, str) else tags
+        for tag in items:
+            if isinstance(tag, str) and len(tag) > 0 and tag not in self._seen:
+                self._seen.add(tag)
+                self._accumulated.append(tag)
+        return self
+
+    def tags(self) -> list[str]:
+        return list(self._accumulated)
+
+    def has(self, tag: str) -> bool:
+        return tag in self._seen
+
+    def is_untrusted(self) -> bool:
+        return any(_is_untrusted_tag_name(tag) for tag in self._accumulated)
+
+    def merge_into_context(self, ctx: RequestContext) -> RequestContext:
+        merged = _merge_provenance(ctx.get("provenance"), self._accumulated)
+        out = dict(ctx)
+        if merged:
+            out["provenance"] = merged
+        return out
+
+
+def _snapshot_plain_data(value: Any, _seen: set[int] | None = None) -> Any:
+    """Deeply snapshot untrusted caller data into plain Python values once at boundary entry
+    so custom Mapping/property TOCTOU mutations cannot change values between validation/hashing and execution."""
+    if value is None or value is UNDEFINED:
+        return value
+    if isinstance(value, (bool, int, float, str, BigIntValue)):
+        return value
+    if isinstance(value, datetime):
+        return datetime.fromtimestamp(value.timestamp(), tz=value.tzinfo)
+    if isinstance(value, re.Pattern):
+        return re.compile(value.pattern, value.flags)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    if not isinstance(value, (list, tuple, set, frozenset, Mapping)):
+        return value
+
+    seen = _seen if _seen is not None else set()
+    obj_id = id(value)
+    if obj_id in seen:
+        raise ValueError("GB_CIRCULAR_INPUT")
+    seen.add(obj_id)
+    try:
+        if isinstance(value, (list, tuple)):
+            return [_snapshot_plain_data(item, seen) for item in value]
+        if isinstance(value, (set, frozenset)):
+            return {_snapshot_plain_data(item, seen) for item in value}
+        if isinstance(value, Mapping):
+            out: dict[Any, Any] = {}
+            for key, item in value.items():
+                if isinstance(key, str) and key in FORBIDDEN_PATH_KEYS:
+                    continue
+                out[key] = _snapshot_plain_data(item, seen)
+            return out
+        return value
+    finally:
+        seen.discard(obj_id)
 
 
 def _regex_flags_to_js(flags: int) -> str:
@@ -1209,7 +1379,9 @@ def canonicalize(value: Any, _seen: set[int] | None = None) -> Any:
         if isinstance(value, (bytes, bytearray, memoryview)):
             return {GB_TAG_KEY: "Uint8Array", "v": base64.b64encode(bytes(value)).decode("ascii")}
         if isinstance(value, (set, frozenset)):
-            return {GB_TAG_KEY: "Set", "v": [canonicalize(item, seen) for item in value]}
+            items = [canonicalize(item, seen) for item in value]
+            items.sort(key=lambda item: json.dumps(item, separators=(",", ":"), ensure_ascii=False))
+            return {GB_TAG_KEY: "Set", "v": items}
         if isinstance(value, (list, tuple)):
             return [canonicalize(item, seen) for item in value]
         if isinstance(value, Mapping):
@@ -1292,9 +1464,32 @@ def is_known_operation(value: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 _HEX_64_RE = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
+_SEQ_CONFLICT_OR_BUSY_RE = re.compile(
+    r"UNIQUE constraint failed:.*gb_receipts\.seq|gb_receipts_seq_unique|duplicate key.*gb_receipts|SQLITE_BUSY|database is locked|23505|serialization failure",
+    re.IGNORECASE,
+)
 
 
-def compute_receipt_hash(receipt: Receipt, prev_hash: str) -> str:
+def _clone_receipt(receipt: Receipt) -> Receipt:
+    return copy.deepcopy(receipt)
+
+
+def compute_receipt_content_hash(receipt: Receipt) -> str:
+    scrubbable_payload = {
+        "onBehalfOf": receipt.on_behalf_of.to_dict() if receipt.on_behalf_of is not None else None,
+        "delegationChain": list(receipt.delegation_chain) if receipt.delegation_chain is not None else None,
+        "approvedBy": receipt.approved_by,
+        "provenance": list(receipt.provenance) if receipt.provenance is not None else None,
+        "inputHash": receipt.input_hash,
+        "resultSummary": receipt.result_summary,
+        "reversibleBy": receipt.reversible_by,
+        "confirmation": receipt.confirmation.to_dict() if receipt.confirmation is not None else None,
+    }
+    normalized = json.loads(json.dumps(scrubbable_payload, separators=(",", ":"), ensure_ascii=False))
+    return hashlib.sha256(canonical_json(normalized).encode("utf-8")).hexdigest()
+
+
+def _compute_legacy_v05_receipt_hash(receipt: Receipt, prev_hash: str) -> str:
     payload = {
         "id": receipt.id,
         "seq": receipt.seq if receipt.seq is not None else 0,
@@ -1325,16 +1520,59 @@ def compute_receipt_hash(receipt: Receipt, prev_hash: str) -> str:
     return hashlib.sha256(canonical_json(normalized).encode("utf-8")).hexdigest()
 
 
+def compute_receipt_hash(receipt: Receipt, prev_hash: str) -> str:
+    if isinstance(receipt.content_hash, str) and len(receipt.content_hash) > 0:
+        core_payload = {
+            "v": 2,
+            "id": receipt.id,
+            "seq": receipt.seq if receipt.seq is not None else 0,
+            "status": receipt.status,
+            "actor": receipt.actor.to_dict(),
+            "capability": receipt.capability,
+            "operation": receipt.operation,
+            "resourceRefs": [r.to_dict() for r in receipt.resource_refs] if receipt.resource_refs is not None else None,
+            "decision": {
+                "requestId": receipt.decision.request_id,
+                "effect": receipt.decision.effect,
+                "reasonCode": receipt.decision.reason_code,
+                "matchedPolicies": list(receipt.decision.matched_policies),
+                "obligations": copy.deepcopy(receipt.decision.obligations),
+                "policyVersion": receipt.decision.policy_version,
+                "expiresAt": receipt.decision.expires_at,
+            },
+            "createdAt": receipt.created_at,
+            "prevHash": prev_hash,
+            "contentHash": receipt.content_hash,
+        }
+        normalized = json.loads(json.dumps(core_payload, separators=(",", ":"), ensure_ascii=False))
+        return hashlib.sha256(canonical_json(normalized).encode("utf-8")).hexdigest()
+    return _compute_legacy_v05_receipt_hash(receipt, prev_hash)
+
+
 def verify_receipt_chain(
     receipts: Sequence[Receipt],
     *,
     expected_first_prev_hash: str | None = None,
+    expected_first_seq: int | None = None,
     allow_unchained: bool | None = None,
+    allow_legacy_scrubbed: bool = False,
+    verify_signature: Callable[[Receipt], bool] | None = None,
 ) -> ReceiptChainVerification:
     prev_hash = expected_first_prev_hash if expected_first_prev_hash is not None else GENESIS_RECEIPT_HASH
     checked = 0
+    last_seq: int | None = None
+    saw_seq: bool | None = None
     has_any_chained = any(bool(r.event_hash) or bool(r.prev_hash) for r in receipts)
     strict = allow_unchained is False or has_any_chained
+
+    if allow_unchained is False and len(receipts) > 0 and not has_any_chained:
+        return ReceiptChainVerification(
+            valid=False,
+            checked=0,
+            broken_at_seq=receipts[0].seq,
+            broken_receipt_id=receipts[0].id,
+        )
+
     for receipt in receipts:
         if not receipt.event_hash or not receipt.prev_hash:
             if strict:
@@ -1346,32 +1584,110 @@ def verify_receipt_chain(
                 )
             continue
         checked += 1
-        if receipt.prev_hash != prev_hash:
+        if not hashes_match(receipt.prev_hash, prev_hash):
             return ReceiptChainVerification(
                 valid=False,
                 checked=checked,
                 broken_at_seq=receipt.seq,
                 broken_receipt_id=receipt.id,
             )
-        if receipt.scrubbed:
-            # Scrubbed receipts retain their original event_hash tombstone so downstream chain links stay verifiable.
-            if len(receipt.event_hash) != 64 or not _HEX_64_RE.match(receipt.event_hash):
+        has_seq = isinstance(receipt.seq, int) and not isinstance(receipt.seq, bool)
+        if saw_seq is None:
+            saw_seq = has_seq
+        elif saw_seq != has_seq:
+            return ReceiptChainVerification(
+                valid=False,
+                checked=checked,
+                broken_at_seq=receipt.seq,
+                broken_receipt_id=receipt.id,
+            )
+        if has_seq:
+            assert receipt.seq is not None
+            if receipt.seq < 1:
                 return ReceiptChainVerification(
                     valid=False,
                     checked=checked,
                     broken_at_seq=receipt.seq,
                     broken_receipt_id=receipt.id,
                 )
-            prev_hash = receipt.event_hash
-            continue
-        expected = compute_receipt_hash(receipt, prev_hash)
-        if not hashes_match(receipt.event_hash, expected):
-            return ReceiptChainVerification(
-                valid=False,
-                checked=checked,
-                broken_at_seq=receipt.seq,
-                broken_receipt_id=receipt.id,
-            )
+            if last_seq is None:
+                if expected_first_seq is not None and receipt.seq != expected_first_seq:
+                    return ReceiptChainVerification(
+                        valid=False,
+                        checked=checked,
+                        broken_at_seq=receipt.seq,
+                        broken_receipt_id=receipt.id,
+                    )
+                if expected_first_seq is None and expected_first_prev_hash is None and receipt.seq != 1:
+                    return ReceiptChainVerification(
+                        valid=False,
+                        checked=checked,
+                        broken_at_seq=receipt.seq,
+                        broken_receipt_id=receipt.id,
+                    )
+            elif receipt.seq != last_seq + 1:
+                return ReceiptChainVerification(
+                    valid=False,
+                    checked=checked,
+                    broken_at_seq=receipt.seq,
+                    broken_receipt_id=receipt.id,
+                )
+            last_seq = receipt.seq
+
+        if receipt.scrubbed:
+            if isinstance(receipt.content_hash, str) and _HEX_64_RE.match(receipt.content_hash):
+                expected = compute_receipt_hash(receipt, prev_hash)
+                if not hashes_match(receipt.event_hash, expected):
+                    return ReceiptChainVerification(
+                        valid=False,
+                        checked=checked,
+                        broken_at_seq=receipt.seq,
+                        broken_receipt_id=receipt.id,
+                    )
+            elif allow_legacy_scrubbed and _HEX_64_RE.match(receipt.event_hash):
+                # Explicit opt-in for pre-v0.6 scrubbed receipts without content_hash.
+                pass
+            else:
+                return ReceiptChainVerification(
+                    valid=False,
+                    checked=checked,
+                    broken_at_seq=receipt.seq,
+                    broken_receipt_id=receipt.id,
+                )
+        else:
+            if isinstance(receipt.content_hash, str):
+                if not _HEX_64_RE.match(receipt.content_hash):
+                    return ReceiptChainVerification(
+                        valid=False,
+                        checked=checked,
+                        broken_at_seq=receipt.seq,
+                        broken_receipt_id=receipt.id,
+                    )
+                expected_content_hash = compute_receipt_content_hash(receipt)
+                if not hashes_match(receipt.content_hash, expected_content_hash):
+                    return ReceiptChainVerification(
+                        valid=False,
+                        checked=checked,
+                        broken_at_seq=receipt.seq,
+                        broken_receipt_id=receipt.id,
+                    )
+            expected = compute_receipt_hash(receipt, prev_hash)
+            if not hashes_match(receipt.event_hash, expected):
+                return ReceiptChainVerification(
+                    valid=False,
+                    checked=checked,
+                    broken_at_seq=receipt.seq,
+                    broken_receipt_id=receipt.id,
+                )
+
+        if verify_signature is not None:
+            if not isinstance(receipt.signature, str) or len(receipt.signature) == 0 or not verify_signature(receipt):
+                return ReceiptChainVerification(
+                    valid=False,
+                    checked=checked,
+                    broken_at_seq=receipt.seq,
+                    broken_receipt_id=receipt.id,
+                )
         prev_hash = receipt.event_hash
     return ReceiptChainVerification(valid=True, checked=checked)
 
@@ -1423,14 +1739,15 @@ def strip_receipt_content(receipt: Receipt) -> Receipt:
     return Receipt(
         id=receipt.id,
         status=receipt.status,
-        actor=receipt.actor,
+        actor=copy.deepcopy(receipt.actor),
         capability=receipt.capability,
         operation=receipt.operation,
-        resource_refs=receipt.resource_refs,
-        decision=receipt.decision,
+        resource_refs=copy.deepcopy(receipt.resource_refs),
+        decision=copy.deepcopy(receipt.decision),
         scrubbed=True if receipt.event_hash is not None else None,
         seq=receipt.seq,
         prev_hash=receipt.prev_hash,
+        content_hash=receipt.content_hash,
         event_hash=receipt.event_hash,
         signature=receipt.signature,
         created_at=receipt.created_at,
@@ -1439,7 +1756,7 @@ def strip_receipt_content(receipt: Receipt) -> Receipt:
 
 def scrub_receipts_for_resource(receipts: Sequence[Receipt], resource_id: str) -> list[Receipt]:
     return [
-        strip_receipt_content(receipt) if receipt_references_resource(receipt, resource_id) else receipt
+        strip_receipt_content(receipt) if receipt_references_resource(receipt, resource_id) else _clone_receipt(receipt)
         for receipt in receipts
     ]
 
@@ -1450,6 +1767,7 @@ class MemoryReceiptSink:
         self._max_entries = max_entries
         self._hash_chain = hash_chain
         self._chain_anchor_hash = GENESIS_RECEIPT_HASH
+        self._chain_anchor_seq: int | None = 1
         self._last_hash = GENESIS_RECEIPT_HASH
         self._next_seq = 0
 
@@ -1466,6 +1784,7 @@ class MemoryReceiptSink:
             prev_hash = self._last_hash
             receipt.seq = seq
             receipt.prev_hash = prev_hash
+            receipt.content_hash = compute_receipt_content_hash(receipt)
             receipt.event_hash = compute_receipt_hash(receipt, prev_hash)
             assigned_chain = True
         try:
@@ -1479,13 +1798,14 @@ class MemoryReceiptSink:
                 self._last_hash = receipt.event_hash
                 if receipt.seq is not None and receipt.seq > self._next_seq:
                     self._next_seq = receipt.seq
-            self._entries.append(receipt)
+            self._entries.append(_clone_receipt(receipt))
             if self._max_entries > 0 and len(self._entries) > self._max_entries:
                 dropped = self._entries[: len(self._entries) - self._max_entries]
                 del self._entries[: len(self._entries) - self._max_entries]
                 last_dropped = dropped[-1] if dropped else None
                 if last_dropped is not None and last_dropped.event_hash:
                     self._chain_anchor_hash = last_dropped.event_hash
+                    self._chain_anchor_seq = (last_dropped.seq + 1) if isinstance(last_dropped.seq, int) else None
         except Exception:
             self._last_hash = prev_last_hash
             self._next_seq = prev_next_seq
@@ -1495,7 +1815,7 @@ class MemoryReceiptSink:
         await self.append_with_signer(receipt)
 
     def all(self) -> list[Receipt]:
-        return list(self._entries)
+        return [_clone_receipt(r) for r in self._entries]
 
     def find(self, query: ReceiptQuery | Mapping[str, Any] | None = None, **kwargs: Any) -> list[Receipt]:
         q = ReceiptQuery.from_input(query if query is not None else kwargs)
@@ -1510,17 +1830,40 @@ class MemoryReceiptSink:
         if q.offset is not None or q.limit is not None:
             start = max(0, q.offset or 0)
             end = start + max(0, q.limit) if q.limit is not None else None
-            return filtered[start:end]
-        return filtered
+            return [_clone_receipt(r) for r in filtered[start:end]]
+        return [_clone_receipt(r) for r in filtered]
 
-    def verify_chain(self) -> ReceiptChainVerification:
-        return verify_receipt_chain(self._entries, expected_first_prev_hash=self._chain_anchor_hash)
+    def verify_chain(
+        self,
+        *,
+        verify_signature: Callable[[Receipt], bool] | None = None,
+        allow_legacy_scrubbed: bool = False,
+    ) -> ReceiptChainVerification:
+        return verify_receipt_chain(
+            self._entries,
+            expected_first_prev_hash=self._chain_anchor_hash,
+            expected_first_seq=self._chain_anchor_seq,
+            verify_signature=verify_signature,
+            allow_legacy_scrubbed=allow_legacy_scrubbed,
+        )
 
     def scrub_for_resource(self, resource_id: str) -> list[Receipt]:
         for i, receipt in enumerate(self._entries):
             if receipt_references_resource(receipt, resource_id):
                 self._entries[i] = strip_receipt_content(receipt)
         return self.all()
+
+    def mark_reversed(self, receipt_id: str, reversed_at: str) -> None:
+        for receipt in self._entries:
+            if receipt.id == receipt_id:
+                receipt.reversed_at = reversed_at
+
+
+def _is_seq_conflict_or_busy(err: BaseException) -> bool:
+    code = getattr(err, "code", None) or getattr(err, "pgcode", None)
+    if code is not None and str(code) in ("23505", "40001"):
+        return True
+    return bool(_SEQ_CONFLICT_OR_BUSY_RE.search(str(err)))
 
 
 class PersistentReceiptSink:
@@ -1537,30 +1880,32 @@ class PersistentReceiptSink:
         self._max_mirror_entries = max_mirror_entries
         self._hash_chain = hash_chain
         self._chain_anchor_hash = GENESIS_RECEIPT_HASH
+        self._chain_anchor_seq: int | None = 1
         self._last_hash = GENESIS_RECEIPT_HASH
         self._next_seq = 0
         self._append_lock = asyncio.Lock()
 
     async def hydrate(self) -> None:
-        existing = await self._persistence.receipts(ReceiptQuery(limit=self._max_mirror_entries))
+        fetch_limit = self._max_mirror_entries + 1 if self._max_mirror_entries > 0 else None
+        existing = await self._persistence.receipts(ReceiptQuery(limit=fetch_limit) if fetch_limit is not None else ReceiptQuery())
         chronological = list(reversed(existing))
         chronological.sort(key=lambda r: (0 if r.seq is not None else 1, r.seq if r.seq is not None else 0, r.created_at))
         self._mirror.clear()
         self._seen.clear()
         self._chain_anchor_hash = GENESIS_RECEIPT_HASH
+        self._chain_anchor_seq = 1
         self._last_hash = GENESIS_RECEIPT_HASH
         self._next_seq = 0
         for r in chronological:
             if r.id in self._seen:
                 continue
             self._seen.add(r.id)
-            self._mirror.append(r)
+            self._mirror.append(_clone_receipt(r))
             if r.event_hash:
                 self._last_hash = r.event_hash
             if r.seq is not None and r.seq > self._next_seq:
                 self._next_seq = r.seq
-        if self._mirror and self._mirror[0].prev_hash:
-            self._chain_anchor_hash = self._mirror[0].prev_hash
+        # Only shift chain_anchor_hash when mirror eviction actually occurred; never hide head truncation!
         if self._max_mirror_entries > 0 and len(self._mirror) > self._max_mirror_entries:
             dropped = self._mirror[: len(self._mirror) - self._max_mirror_entries]
             del self._mirror[: len(self._mirror) - self._max_mirror_entries]
@@ -1569,6 +1914,25 @@ class PersistentReceiptSink:
             last_dropped = dropped[-1] if dropped else None
             if last_dropped is not None and last_dropped.event_hash:
                 self._chain_anchor_hash = last_dropped.event_hash
+                self._chain_anchor_seq = (last_dropped.seq + 1) if isinstance(last_dropped.seq, int) else None
+
+    async def _refresh_chain_head(self) -> None:
+        if hasattr(self._persistence, "latest_receipt_head") and callable(self._persistence.latest_receipt_head):
+            head = await self._persistence.latest_receipt_head()
+            if head is not None and int(head["seq"]) >= self._next_seq:
+                self._next_seq = int(head["seq"])
+                self._last_hash = str(head["eventHash"])
+                return
+        recent = await self._persistence.receipts(ReceiptQuery(limit=25))
+        max_seq = self._next_seq
+        head_hash = self._last_hash
+        for r in recent:
+            if r.seq is not None and r.seq > max_seq:
+                max_seq = r.seq
+                if r.event_hash:
+                    head_hash = r.event_hash
+        self._next_seq = max_seq
+        self._last_hash = head_hash
 
     async def append_with_signer(
         self,
@@ -1578,19 +1942,29 @@ class PersistentReceiptSink:
         async with self._append_lock:
             prev_last_hash = self._last_hash
             prev_next_seq = self._next_seq
-            assigned_chain = False
-            if self._hash_chain and not receipt.event_hash:
-                seq = self._next_seq + 1
-                prev_hash = self._last_hash
-                receipt.seq = seq
-                receipt.prev_hash = prev_hash
-                receipt.event_hash = compute_receipt_hash(receipt, prev_hash)
-                assigned_chain = True
+            should_assign_chain = self._hash_chain and not receipt.event_hash
+            max_attempts = 12 if should_assign_chain else 1
             try:
-                if signer is not None:
-                    receipt.signature = await maybe_await(signer(receipt))
-                await self._persistence.append_receipt(receipt)
-                if assigned_chain:
+                for attempt in range(1, max_attempts + 1):
+                    if should_assign_chain:
+                        seq = self._next_seq + 1
+                        prev_hash = self._last_hash
+                        receipt.seq = seq
+                        receipt.prev_hash = prev_hash
+                        receipt.content_hash = compute_receipt_content_hash(receipt)
+                        receipt.event_hash = compute_receipt_hash(receipt, prev_hash)
+                    if signer is not None:
+                        receipt.signature = await maybe_await(signer(receipt))
+                    try:
+                        await self._persistence.append_receipt(receipt)
+                        break
+                    except Exception as exc:
+                        if should_assign_chain and attempt < max_attempts and _is_seq_conflict_or_busy(exc):
+                            await asyncio.sleep(0.005 + random.random() * 0.020)
+                            await self._refresh_chain_head()
+                            continue
+                        raise
+                if should_assign_chain:
                     assert receipt.seq is not None and receipt.event_hash is not None
                     self._next_seq = receipt.seq
                     self._last_hash = receipt.event_hash
@@ -1600,7 +1974,7 @@ class PersistentReceiptSink:
                         self._next_seq = receipt.seq
                 if receipt.id not in self._seen:
                     self._seen.add(receipt.id)
-                    self._mirror.append(receipt)
+                    self._mirror.append(_clone_receipt(receipt))
                     if self._max_mirror_entries > 0 and len(self._mirror) > self._max_mirror_entries:
                         dropped = self._mirror[: len(self._mirror) - self._max_mirror_entries]
                         del self._mirror[: len(self._mirror) - self._max_mirror_entries]
@@ -1609,6 +1983,7 @@ class PersistentReceiptSink:
                         last_dropped = dropped[-1] if dropped else None
                         if last_dropped is not None and last_dropped.event_hash:
                             self._chain_anchor_hash = last_dropped.event_hash
+                            self._chain_anchor_seq = (last_dropped.seq + 1) if isinstance(last_dropped.seq, int) else None
             except Exception:
                 self._last_hash = prev_last_hash
                 self._next_seq = prev_next_seq
@@ -1618,7 +1993,7 @@ class PersistentReceiptSink:
         await self.append_with_signer(receipt)
 
     def all(self) -> list[Receipt]:
-        return list(self._mirror)
+        return [_clone_receipt(r) for r in self._mirror]
 
     def find(self, query: ReceiptQuery | Mapping[str, Any] | None = None, **kwargs: Any) -> list[Receipt]:
         q = ReceiptQuery.from_input(query if query is not None else kwargs)
@@ -1633,11 +2008,22 @@ class PersistentReceiptSink:
         if q.offset is not None or q.limit is not None:
             start = max(0, q.offset or 0)
             end = start + max(0, q.limit) if q.limit is not None else None
-            return filtered[start:end]
-        return filtered
+            return [_clone_receipt(r) for r in filtered[start:end]]
+        return [_clone_receipt(r) for r in filtered]
 
-    def verify_chain(self) -> ReceiptChainVerification:
-        return verify_receipt_chain(self._mirror, expected_first_prev_hash=self._chain_anchor_hash)
+    def verify_chain(
+        self,
+        *,
+        verify_signature: Callable[[Receipt], bool] | None = None,
+        allow_legacy_scrubbed: bool = False,
+    ) -> ReceiptChainVerification:
+        return verify_receipt_chain(
+            self._mirror,
+            expected_first_prev_hash=self._chain_anchor_hash,
+            expected_first_seq=self._chain_anchor_seq,
+            verify_signature=verify_signature,
+            allow_legacy_scrubbed=allow_legacy_scrubbed,
+        )
 
     def scrub_for_resource(
         self,
@@ -1663,6 +2049,11 @@ class PersistentReceiptSink:
             except RuntimeError:
                 pass
         return self.all()
+
+    def mark_reversed(self, receipt_id: str, reversed_at: str) -> None:
+        for receipt in self._mirror:
+            if receipt.id == receipt_id:
+                receipt.reversed_at = reversed_at
 
 
 # ---------------------------------------------------------------------------
@@ -1946,27 +2337,147 @@ def is_pattern_subset_of(parent_pattern: str, child_pattern: str) -> bool:
     return True
 
 
-_BACKREF_OR_LOOKBEHIND = re.compile(r"\\[1-9]|\\k<|\(\?<[=!]")
+_BACKREF_OR_LOOKBEHIND = re.compile(r"\\[1-9]|\\k<|\(\?<[=!]|\(\?P=")
 _BRACE_QUANTIFIER_BODY = re.compile(r"^\d+(?:,\d*)?$")
+_INLINE_FLAG_CHAR_RE = re.compile(r"^[a-zA-Z-]$")
 _safe_regex_cache: dict[str, re.Pattern[str] | None] = {}
 MAX_BOUNDED_QUANTIFIER = 1000
 MAX_SEQUENTIAL_UNBOUNDED_QUANTIFIERS = 3
+MAX_TOTAL_UNBOUNDED_QUANTIFIERS = 6
+
+_ALL_ASCII_MASK = (1 << 128) - 1
+_EMPTY_DOMAIN: tuple[int, bool] = (0, False)
+_DOT_DOMAIN: tuple[int, bool] = (_ALL_ASCII_MASK & ~(1 << 10) & ~(1 << 13), True)
+
+
+def _ascii_range_mask(start_code: int, end_code: int) -> int:
+    mask = 0
+    lo = max(0, start_code)
+    hi = min(127, end_code)
+    for c in range(lo, hi + 1):
+        mask |= 1 << c
+    return mask
+
+
+_DIGIT_MASK = _ascii_range_mask(48, 57)
+_WORD_MASK = _ascii_range_mask(48, 57) | _ascii_range_mask(65, 90) | _ascii_range_mask(97, 122) | (1 << 95)
+_SPACE_MASK = (1 << 32) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13)
+
+
+def _domain_from_char(ch: str) -> tuple[int, bool]:
+    code = ord(ch)
+    if code < 128:
+        return (1 << code, False)
+    return (0, True)
+
+
+def _domain_from_escape(esc: str) -> tuple[int, bool] | None:
+    if esc == "d":
+        return (_DIGIT_MASK, False)
+    if esc == "D":
+        return (_ALL_ASCII_MASK & ~_DIGIT_MASK, True)
+    if esc == "w":
+        return (_WORD_MASK, False)
+    if esc == "W":
+        return (_ALL_ASCII_MASK & ~_WORD_MASK, True)
+    if esc == "s":
+        return (_SPACE_MASK, True)
+    if esc == "S":
+        return (_ALL_ASCII_MASK & ~_SPACE_MASK, True)
+    if esc == "n":
+        return (1 << 10, False)
+    if esc == "r":
+        return (1 << 13, False)
+    if esc == "t":
+        return (1 << 9, False)
+    if esc == "f":
+        return (1 << 12, False)
+    if esc == "v":
+        return (1 << 11, False)
+    if esc in ("b", "B", "A", "Z", "z"):
+        return None
+    if esc:
+        return _domain_from_char(esc)
+    return (_ALL_ASCII_MASK, True)
+
+
+def _union_domains(a: tuple[int, bool], b: tuple[int, bool]) -> tuple[int, bool]:
+    return (a[0] | b[0], a[1] or b[1])
+
+
+def _domains_overlap(a: tuple[int, bool], b: tuple[int, bool]) -> bool:
+    return (a[0] & b[0]) != 0 or (a[1] and b[1])
+
+
+def _parse_regex_char_class(pattern: str, start_idx: int) -> tuple[tuple[int, bool], int] | None:
+    n = len(pattern)
+    i = start_idx + 1
+    if i >= n:
+        return None
+    negated = False
+    if pattern[i] == "^":
+        negated = True
+        i += 1
+    ascii_mask = 0
+    non_ascii = False
+    prev_char_code: int | None = None
+    first = True
+
+    while i < n:
+        ch = pattern[i]
+        if ch == "]" and not first:
+            domain = (_ALL_ASCII_MASK & ~ascii_mask, True) if negated else (ascii_mask, non_ascii)
+            return domain, i
+        first = False
+        if ch == "\\":
+            esc = pattern[i + 1] if i + 1 < n else ""
+            i += 2
+            d = _domain_from_escape(esc)
+            if d is not None:
+                ascii_mask |= d[0]
+                non_ascii = non_ascii or d[1]
+            prev_char_code = None
+            continue
+        if ch == "-" and prev_char_code is not None and i + 1 < n and pattern[i + 1] != "]":
+            if pattern[i + 1] == "\\" and i + 2 < n:
+                end_code = ord(pattern[i + 2])
+                i += 3
+            else:
+                end_code = ord(pattern[i + 1])
+                i += 2
+            if prev_char_code < 128 and end_code < 128 and prev_char_code <= end_code:
+                ascii_mask |= _ascii_range_mask(prev_char_code, end_code)
+            else:
+                non_ascii = True
+            prev_char_code = None
+            continue
+        code = ord(ch)
+        if code < 128:
+            ascii_mask |= 1 << code
+        else:
+            non_ascii = True
+        prev_char_code = code
+        i += 1
+    return None
 
 
 def is_safe_regex_pattern(pattern: str) -> bool:
-    """Stack-based static ReDoS validator rejecting backreferences, lookbehinds, nested/quantified lookaheads, huge quantifiers, and nested/overlapping quantifiers."""
+    """Stack-based static ReDoS validator rejecting backreferences, lookbehinds, nested/quantified lookaheads,
+    quantified groups containing inner quantifiers (including `?`) or alternations, excessive total unbounded
+    quantifiers, huge bounded quantifiers, and overlapping adjacent/nullable-separated quantified classes."""
     if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_SAFE_REGEX_LENGTH:
         return False
     if _BACKREF_OR_LOOKBEHIND.search(pattern):
         return False
 
-    group_stack: list[dict[str, bool]] = []
-    in_char_class = False
+    group_stack: list[dict[str, Any]] = []
     consecutive_quantifier = False
-    unbounded_quantifier_count = 0
-    prev_atom_signature = ""
-    prev_atom_quantified = False
-    current_atom_signature = ""
+    total_unbounded_quantifiers = 0
+    sequential_unbounded_count = 0
+    reachable_quantified: tuple[int, bool] = _EMPTY_DOMAIN
+    last_atom_domain: tuple[int, bool] | None = None
+    last_popped_entry_reachable: tuple[int, bool] | None = None
+    last_popped_entry_seq_count = 0
     i = 0
     n = len(pattern)
 
@@ -1974,49 +2485,124 @@ def is_safe_regex_pattern(pattern: str) -> bool:
         ch = pattern[i]
         if ch == "\\":
             next_ch = pattern[i + 1] if i + 1 < n else ""
-            current_atom_signature = f"\\{next_ch}"
-            i += 2
+            i += 1
+            atom_domain = _domain_from_escape(next_ch)
+            last_popped_entry_reachable = None
             consecutive_quantifier = False
-            continue
-        if in_char_class:
-            current_atom_signature += ch
-            if ch == "]":
-                in_char_class = False
+            if atom_domain is None:
+                last_atom_domain = None
+                i += 1
+                continue
+            nxt = pattern[i + 1] if i + 1 < n else ""
+            if nxt not in ("+", "*", "?", "{"):
+                reachable_quantified = _EMPTY_DOMAIN
+                sequential_unbounded_count = 0
+            if group_stack:
+                group_stack[-1]["body_domain"] = _union_domains(group_stack[-1]["body_domain"], atom_domain)
+            last_atom_domain = atom_domain
             i += 1
             continue
+
         if ch == "[":
-            in_char_class = True
-            current_atom_signature = "["
+            parsed = _parse_regex_char_class(pattern, i)
+            if parsed is None:
+                return False
+            domain, end_idx = parsed
+            i = end_idx
+            last_popped_entry_reachable = None
             consecutive_quantifier = False
+            nxt = pattern[i + 1] if i + 1 < n else ""
+            if nxt not in ("+", "*", "?", "{"):
+                reachable_quantified = _EMPTY_DOMAIN
+                sequential_unbounded_count = 0
+            if group_stack:
+                group_stack[-1]["body_domain"] = _union_domains(group_stack[-1]["body_domain"], domain)
+            last_atom_domain = domain
             i += 1
             continue
+
         if ch == "(":
-            is_lookahead = i + 2 < n and pattern[i + 1] == "?" and pattern[i + 2] in ("=", "!")
+            is_lookahead = False
+            if i + 1 < n and pattern[i + 1] == "?":
+                p2 = pattern[i + 2] if i + 2 < n else ""
+                if p2 in ("=", "!"):
+                    is_lookahead = True
+                    i += 2
+                elif p2 == ":":
+                    i += 2
+                elif p2 == "<":
+                    close_angle = pattern.find(">", i + 3)
+                    if close_angle == -1:
+                        return False
+                    i = close_angle
+                elif p2 == "P" and i + 3 < n and pattern[i + 3] == "<":
+                    close_angle = pattern.find(">", i + 4)
+                    if close_angle == -1:
+                        return False
+                    i = close_angle
+                else:
+                    j = i + 2
+                    while j < n and _INLINE_FLAG_CHAR_RE.match(pattern[j]):
+                        j += 1
+                    if j < n and pattern[j] == ":":
+                        i = j
+                    elif j < n and pattern[j] == ")":
+                        i = j + 1
+                        continue
+                    else:
+                        return False
             if is_lookahead and any(g["is_lookahead"] for g in group_stack):
                 return False
-            group_stack.append({"has_quantifier": False, "has_alternation": False, "is_lookahead": is_lookahead})
+            group_stack.append(
+                {
+                    "has_quantifier": False,
+                    "has_alternation": False,
+                    "is_lookahead": is_lookahead,
+                    "entry_reachable": reachable_quantified,
+                    "exit_reachable": _EMPTY_DOMAIN,
+                    "entry_seq_count": sequential_unbounded_count,
+                    "max_exit_seq_count": 0,
+                    "body_domain": _EMPTY_DOMAIN,
+                }
+            )
             consecutive_quantifier = False
-            prev_atom_quantified = False
-            prev_atom_signature = ""
-            current_atom_signature = "("
+            last_atom_domain = None
+            last_popped_entry_reachable = None
             i += 1
             continue
+
         if ch == "|":
             if group_stack:
-                group_stack[-1]["has_alternation"] = True
+                top = group_stack[-1]
+                top["has_alternation"] = True
+                top["exit_reachable"] = _union_domains(top["exit_reachable"], reachable_quantified)
+                top["max_exit_seq_count"] = max(top["max_exit_seq_count"], sequential_unbounded_count)
+                reachable_quantified = top["entry_reachable"]
+                sequential_unbounded_count = top["entry_seq_count"]
+            else:
+                reachable_quantified = _EMPTY_DOMAIN
+                sequential_unbounded_count = 0
             consecutive_quantifier = False
-            prev_atom_quantified = False
-            prev_atom_signature = ""
-            current_atom_signature = ""
+            last_atom_domain = None
+            last_popped_entry_reachable = None
             i += 1
             continue
+
         if ch == ")":
-            popped = group_stack.pop() if group_stack else None
+            if not group_stack:
+                return False
+            popped = group_stack.pop()
             nxt = pattern[i + 1] if i + 1 < n else ""
             quantified = nxt in ("+", "*", "{")
-            if popped and quantified and (popped["is_lookahead"] or popped["has_quantifier"] or popped["has_alternation"]):
+            if quantified and (popped["is_lookahead"] or popped["has_quantifier"] or popped["has_alternation"]):
                 return False
-            if popped and group_stack:
+            if popped["is_lookahead"]:
+                reachable_quantified = popped["entry_reachable"]
+                sequential_unbounded_count = popped["entry_seq_count"]
+            else:
+                reachable_quantified = _union_domains(popped["exit_reachable"], reachable_quantified)
+                sequential_unbounded_count = max(popped["max_exit_seq_count"], sequential_unbounded_count)
+            if group_stack:
                 parent = group_stack[-1]
                 if popped["has_quantifier"] or quantified:
                     parent["has_quantifier"] = True
@@ -2024,16 +2610,21 @@ def is_safe_regex_pattern(pattern: str) -> bool:
                     parent["has_alternation"] = True
                 if popped["is_lookahead"]:
                     parent["has_quantifier"] = True
+                parent["body_domain"] = _union_domains(parent["body_domain"], popped["body_domain"])
+            bd = popped["body_domain"]
+            last_atom_domain = bd if (bd[0] != 0 or bd[1]) else _DOT_DOMAIN
+            last_popped_entry_reachable = popped["entry_reachable"]
+            last_popped_entry_seq_count = popped["entry_seq_count"]
             consecutive_quantifier = False
-            prev_atom_quantified = False
-            prev_atom_signature = ""
-            current_atom_signature = ")"
             i += 1
             continue
+
         if ch in ("+", "*", "{"):
             if consecutive_quantifier:
                 return False
             is_unbounded = ch in ("+", "*")
+            is_nullable = ch == "*"
+            is_exact_non_empty = False
             if ch == "{":
                 close_idx = pattern.find("}", i + 1)
                 if close_idx == -1:
@@ -2052,35 +2643,78 @@ def is_safe_regex_pattern(pattern: str) -> bool:
                         max_val = int(parts[1])
                         if max_val > MAX_BOUNDED_QUANTIFIER or max_val < min_val:
                             return False
+                else:
+                    if min_val >= 1:
+                        is_exact_non_empty = True
+                if min_val == 0:
+                    is_nullable = True
                 i = close_idx
+            atom = last_atom_domain if last_atom_domain is not None else _DOT_DOMAIN
             if is_unbounded:
-                unbounded_quantifier_count += 1
-                if prev_atom_quantified and (
-                    current_atom_signature == prev_atom_signature
-                    or current_atom_signature == "."
-                    or prev_atom_signature == "."
-                ):
+                total_unbounded_quantifiers += 1
+                if total_unbounded_quantifiers > MAX_TOTAL_UNBOUNDED_QUANTIFIERS:
                     return False
-                if unbounded_quantifier_count > MAX_SEQUENTIAL_UNBOUNDED_QUANTIFIERS and prev_atom_quantified:
+                sequential_unbounded_count += 1
+                if sequential_unbounded_count > MAX_SEQUENTIAL_UNBOUNDED_QUANTIFIERS:
                     return False
-                prev_atom_quantified = True
-                prev_atom_signature = current_atom_signature
+                if _domains_overlap(reachable_quantified, atom):
+                    return False
+                if is_nullable:
+                    reachable_quantified = _union_domains(reachable_quantified, atom)
+                    if last_popped_entry_reachable is not None:
+                        reachable_quantified = _union_domains(reachable_quantified, last_popped_entry_reachable)
+                        sequential_unbounded_count = max(sequential_unbounded_count, last_popped_entry_seq_count + 1)
+                else:
+                    reachable_quantified = atom
+            elif is_exact_non_empty:
+                reachable_quantified = _EMPTY_DOMAIN
+                sequential_unbounded_count = 0
+            elif is_nullable and last_popped_entry_reachable is not None:
+                reachable_quantified = _union_domains(reachable_quantified, last_popped_entry_reachable)
+                sequential_unbounded_count = max(sequential_unbounded_count, last_popped_entry_seq_count)
             if group_stack:
                 group_stack[-1]["has_quantifier"] = True
             consecutive_quantifier = True
+            last_popped_entry_reachable = None
             i += 1
             continue
+
         if ch == "?":
-            consecutive_quantifier = False
+            if consecutive_quantifier:
+                # Lazy modifier on preceding quantifier (+?, *?, {m,n}?, ??)
+                consecutive_quantifier = False
+            else:
+                if group_stack:
+                    group_stack[-1]["has_quantifier"] = True
+                if last_popped_entry_reachable is not None:
+                    reachable_quantified = _union_domains(reachable_quantified, last_popped_entry_reachable)
+                    sequential_unbounded_count = max(sequential_unbounded_count, last_popped_entry_seq_count)
+                consecutive_quantifier = True
+            last_popped_entry_reachable = None
             i += 1
             continue
+
+        if ch in ("^", "$"):
+            consecutive_quantifier = False
+            last_atom_domain = None
+            last_popped_entry_reachable = None
+            i += 1
+            continue
+
+        atom_domain = _DOT_DOMAIN if ch == "." else _domain_from_char(ch)
         nxt = pattern[i + 1] if i + 1 < n else ""
-        if prev_atom_quantified and current_atom_signature != "" and nxt not in ("+", "*", "{"):
-            prev_atom_quantified = False
-            prev_atom_signature = ""
-        current_atom_signature = ch
+        if nxt not in ("+", "*", "?", "{"):
+            reachable_quantified = _EMPTY_DOMAIN
+            sequential_unbounded_count = 0
+        if group_stack:
+            group_stack[-1]["body_domain"] = _union_domains(group_stack[-1]["body_domain"], atom_domain)
+        last_atom_domain = atom_domain
+        last_popped_entry_reachable = None
         consecutive_quantifier = False
         i += 1
+
+    if group_stack:
+        return False
 
     try:
         re.compile(pattern)
@@ -2132,6 +2766,13 @@ def _strict_eq(a: Any, b: Any) -> bool:
     return a == b
 
 
+def _canonical_equals(left: Any, right: Any) -> bool:
+    try:
+        return canonical_json(left) == canonical_json(right)
+    except Exception:
+        return _strict_eq(left, right)
+
+
 def evaluate_declarative_condition(condition: DeclarativeCondition, request: AuthorizationRequest) -> bool:
     root: dict[str, Any] = {
         "input": request.proposed_input,
@@ -2159,6 +2800,8 @@ def evaluate_declarative_condition(condition: DeclarativeCondition, request: Aut
         return actual is not UNDEFINED and isinstance(expected, list) and not any(_strict_eq(actual, item) for item in expected)
     if op == "regex":
         if not isinstance(actual, str) or not isinstance(expected, str):
+            return False
+        if len(actual) > MAX_REGEX_INPUT_LENGTH:
             return False
         compiled = compile_safe_regex(expected)
         return bool(compiled.search(actual)) if compiled is not None else False
@@ -2197,17 +2840,30 @@ def _evaluate_condition(condition: Condition, request: AuthorizationRequest) -> 
 
 _FORMAT_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 _FORMAT_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
-_FORMAT_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_FORMAT_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*$")
 _FORMAT_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+_DISALLOWED_URI_SCHEMES = frozenset({"javascript", "data", "vbscript", "file"})
 
 
 def _validate_format(fmt: str, value: str) -> bool:
     if fmt == "email":
-        return bool(_FORMAT_EMAIL_RE.match(value))
+        return len(value) <= 320 and bool(_FORMAT_EMAIL_RE.match(value))
     if fmt == "uuid":
         return bool(_FORMAT_UUID_RE.match(value))
     if fmt == "uri":
-        return bool(_FORMAT_URI_SCHEME_RE.match(value)) and not any(ch.isspace() for ch in value)
+        if not value or len(value) > 2048 or _has_control_chars(value) or any(ch.isspace() for ch in value):
+            return False
+        try:
+            parsed = urlsplit(value)
+            if not parsed.scheme or not _FORMAT_URI_SCHEME_RE.match(parsed.scheme):
+                return False
+            if parsed.scheme.lower() in _DISALLOWED_URI_SCHEMES:
+                return False
+            if parsed.scheme.lower() in ("http", "https", "ws", "wss", "ftp") and not parsed.netloc:
+                return False
+            return bool(parsed.netloc or parsed.path)
+        except Exception:
+            return False
     if fmt == "date-time":
         return bool(_FORMAT_DATETIME_RE.match(value)) and math.isfinite(parse_timestamp_ms(value))
     return True
@@ -2231,14 +2887,10 @@ def validate_schema(value: Any, schema: JsonSchema, path: str = "$", depth: int 
         if not any(len(validate_schema(value, sub, path, depth + 1)) == 0 for sub in schema["anyOf"]):
             errors.append(f"{path}: must match at least one schema in anyOf")
     if "const" in schema:
-        try:
-            if canonical_json(value) != canonical_json(schema["const"]):
-                errors.append(f"{path}: value does not match const")
-        except Exception:
-            if not _strict_eq(value, schema["const"]):
-                errors.append(f"{path}: value does not match const")
+        if not _canonical_equals(value, schema["const"]):
+            errors.append(f"{path}: value does not match const")
     if isinstance(schema.get("enum"), list):
-        if not any(_strict_eq(value, item) for item in schema["enum"]):
+        if not any(_canonical_equals(value, item) for item in schema["enum"]):
             errors.append(f"{path}: value not in enum")
 
     schema_type = schema.get("type")
@@ -2287,11 +2939,14 @@ def validate_schema(value: Any, schema: JsonSchema, path: str = "$", depth: int 
             errors.append(f"{path}: maxLength {max_len}")
         pat = schema.get("pattern")
         if isinstance(pat, str):
-            compiled = compile_safe_regex(pat)
-            if compiled is None:
-                errors.append(f"{path}: invalid pattern")
-            elif not compiled.search(value):
-                errors.append(f"{path}: pattern mismatch")
+            if len(value) > MAX_REGEX_INPUT_LENGTH:
+                errors.append(f"{path}: input exceeds max regex length {MAX_REGEX_INPUT_LENGTH}")
+            else:
+                compiled = compile_safe_regex(pat)
+                if compiled is None:
+                    errors.append(f"{path}: invalid pattern")
+                elif not compiled.search(value):
+                    errors.append(f"{path}: pattern mismatch")
         fmt = schema.get("format")
         if isinstance(fmt, str) and fmt in ("email", "uuid", "uri", "date-time"):
             if not _validate_format(fmt, value):
@@ -2353,7 +3008,11 @@ def validate_schema(value: Any, schema: JsonSchema, path: str = "$", depth: int 
         if schema.get("uniqueItems") is True:
             seen_items: set[str] = set()
             for idx, item in enumerate(value):
-                sig = canonical_json(item)
+                try:
+                    sig = canonical_json(item)
+                except Exception:
+                    errors.append(f"{path}[{idx}]: circular item not allowed")
+                    break
                 if sig in seen_items:
                     errors.append(f"{path}[{idx}]: duplicate item not allowed")
                     break
@@ -2430,8 +3089,23 @@ class PolicyStore:
     def _sort_rules(self) -> None:
         self._rules.sort(key=lambda r: r.priority, reverse=True)
 
+    def _validate_policy_resource(self, policy: Policy) -> None:
+        res = policy.resource
+        if res is None or not isinstance(res.id, str):
+            raise ValueError("GB_INVALID_RESOURCE_ID")
+        has_ids = isinstance(res.ids, list) and len(res.ids) > 0
+        if not has_ids and len(res.id) == 0:
+            raise ValueError("GB_INVALID_RESOURCE_ID")
+        if _has_control_chars(res.id):
+            raise ValueError("GB_INVALID_RESOURCE_ID")
+        if isinstance(res.ids, list):
+            for rid in res.ids:
+                if not isinstance(rid, str) or len(rid) == 0 or _has_control_chars(rid):
+                    raise ValueError("GB_INVALID_RESOURCE_ID")
+
     def _normalize_policy(self, policy: Policy, *, allow_system: bool = False) -> Policy:
-        is_allowed_system = bool(allow_system) or policy.effect == "escalate"
+        self._validate_policy_resource(policy)
+        is_allowed_system = bool(allow_system)
         if is_allowed_system:
             sanitized = policy
         else:
@@ -2516,24 +3190,34 @@ class PolicyStore:
             raw = dict(policy)
         else:
             raw = dict(kwargs)
+        pol_id = str(raw.get("id", ""))
+        existing = next((r for r in self._rules if r.id == pol_id), None)
+        if existing is not None and existing.system is True and existing.effect != "escalate":
+            raise ValueError(f"GB_SYSTEM_POLICY_PROTECTED:Cannot overwrite system policy '{existing.id}' via guardrail()")
         priority = int(raw.get("priority", 50))
         raw["priority"] = priority
         if raw.get("system") is None:
             raw["system"] = priority >= 50
         self.replace(Policy.from_input(raw, effect="escalate"), allow_system=True)
 
-    def remove(self, policy_id: str) -> bool:
-        before = len(self._rules)
-        self._rules = [rule for rule in self._rules if rule.id != policy_id]
-        if len(self._rules) == before:
+    def remove(self, policy_id: str, *, allow_system: bool = False) -> bool:
+        existing = next((rule for rule in self._rules if rule.id == policy_id), None)
+        if existing is None:
             return False
+        if existing.system is True and not allow_system:
+            raise ValueError(f"GB_SYSTEM_POLICY_PROTECTED:Cannot remove system policy '{existing.id}' without allow_system")
+        self._rules = [rule for rule in self._rules if rule.id != policy_id]
         self._revision += 1
         self._notify_mutation({"type": "remove", "policy_id": policy_id})
         self._notify()
         return True
 
     def replace(self, policy: Policy | Mapping[str, Any], *, allow_system: bool = False) -> None:
-        normalized = self._normalize_policy(Policy.from_input(policy), allow_system=allow_system)
+        parsed = Policy.from_input(policy)
+        existing = next((r for r in self._rules if r.id == parsed.id), None)
+        if existing is not None and existing.system is True and not allow_system:
+            raise ValueError(f"GB_SYSTEM_POLICY_PROTECTED:Cannot overwrite system policy '{existing.id}' without allow_system")
+        normalized = self._normalize_policy(parsed, allow_system=allow_system)
         idx = next((i for i, r in enumerate(self._rules) if r.id == normalized.id), -1)
         if idx == -1:
             self._rules.append(normalized)
@@ -2544,7 +3228,7 @@ class PolicyStore:
         self._notify_mutation({"type": "upsert", "policy": normalized, "policy_id": normalized.id})
         self._notify()
 
-    def batch(self, operations: Sequence[Mapping[str, Any]]) -> None:
+    def batch(self, operations: Sequence[Mapping[str, Any]], *, allow_system: bool = False) -> None:
         """Apply multiple policy mutations with a single sort, revision bump, and change notification."""
         if not operations:
             return
@@ -2554,17 +3238,27 @@ class PolicyStore:
             op_type = op.get("type")
             if op_type == "remove":
                 pid = str(op["id"])
+                existing = by_id.get(pid)
+                op_allow_sys = bool(op.get("allow_system", op.get("allowSystem", allow_system)))
+                if existing is not None and existing.system is True and not op_allow_sys:
+                    raise ValueError(f"GB_SYSTEM_POLICY_PROTECTED:Cannot remove system policy '{existing.id}' without allow_system")
                 if pid in by_id:
                     del by_id[pid]
                     mutations.append({"type": "remove", "policy_id": pid})
             elif op_type == "allow":
                 pol = Policy.from_input(op["input"], effect="allow")
+                existing = by_id.get(pol.id)
+                if existing is not None and existing.system is True and not allow_system:
+                    raise ValueError(f"GB_SYSTEM_POLICY_PROTECTED:Cannot overwrite system policy '{existing.id}' without allow_system")
                 pol.system = None
                 normalized = self._normalize_policy(pol)
                 by_id[normalized.id] = normalized
                 mutations.append({"type": "upsert", "policy": normalized, "policy_id": normalized.id})
             elif op_type == "deny":
                 pol = Policy.from_input(op["input"], effect="deny")
+                existing = by_id.get(pol.id)
+                if existing is not None and existing.system is True and not allow_system:
+                    raise ValueError(f"GB_SYSTEM_POLICY_PROTECTED:Cannot overwrite system policy '{existing.id}' without allow_system")
                 pol.system = None
                 normalized = self._normalize_policy(pol)
                 by_id[normalized.id] = normalized
@@ -2585,6 +3279,9 @@ class PolicyStore:
                     "version": raw_in.version,
                     "system": raw_in.system,
                 }
+                existing = by_id.get(str(raw.get("id", "")))
+                if existing is not None and existing.system is True and existing.effect != "escalate" and not allow_system:
+                    raise ValueError(f"GB_SYSTEM_POLICY_PROTECTED:Cannot overwrite system policy '{existing.id}' via guardrail()")
                 priority = int(raw.get("priority", 50))
                 raw["priority"] = priority
                 if raw.get("system") is None:
@@ -2599,8 +3296,12 @@ class PolicyStore:
                 by_id[normalized.id] = normalized
                 mutations.append({"type": "upsert", "policy": normalized, "policy_id": normalized.id})
             elif op_type == "replace":
-                allow_sys = bool(op.get("allow_system", op.get("allowSystem", False)))
-                normalized = self._normalize_policy(Policy.from_input(op["policy"]), allow_system=allow_sys)
+                op_allow_sys = bool(op.get("allow_system", op.get("allowSystem", allow_system)))
+                parsed = Policy.from_input(op["policy"])
+                existing = by_id.get(parsed.id)
+                if existing is not None and existing.system is True and not op_allow_sys:
+                    raise ValueError(f"GB_SYSTEM_POLICY_PROTECTED:Cannot overwrite system policy '{existing.id}' without allow_system")
+                normalized = self._normalize_policy(parsed, allow_system=op_allow_sys)
                 by_id[normalized.id] = normalized
                 mutations.append({"type": "upsert", "policy": normalized, "policy_id": normalized.id})
         if not mutations:
@@ -2618,13 +3319,23 @@ class PolicyStore:
         *,
         replace_existing: bool = False,
         min_revision: int | None = None,
-        allow_system: bool = True,
+        allow_system: bool = False,
     ) -> None:
-        if replace_existing:
-            self._rules = []
-        by_id: dict[str, Policy] = {r.id: r for r in self._rules}
+        existing_by_id: dict[str, Policy] = {r.id: r for r in self._rules}
+        if replace_existing and not allow_system:
+            for existing in existing_by_id.values():
+                if existing.system is True:
+                    raise ValueError(
+                        f"GB_SYSTEM_POLICY_PROTECTED:Cannot replace existing system policy '{existing.id}' without allow_system"
+                    )
+        by_id: dict[str, Policy] = {} if replace_existing else dict(existing_by_id)
         for pol in policies:
             parsed = Policy.from_input(pol)
+            existing = existing_by_id.get(parsed.id)
+            if existing is not None and existing.system is True and not allow_system:
+                raise ValueError(
+                    f"GB_SYSTEM_POLICY_PROTECTED:Cannot overwrite system policy '{existing.id}' without allow_system"
+                )
             normalized = self._normalize_policy(parsed, allow_system=allow_system and bool(parsed.system))
             by_id[normalized.id] = normalized
         self._rules = list(by_id.values())
@@ -2673,8 +3384,12 @@ class PolicyStore:
                 resource_matches = matches_resource_pattern(rule.resource.id, req.resource.id)
             if not resource_matches:
                 continue
-            if rule.resource.version is not None and req.resource.version is not None and rule.resource.version != req.resource.version:
-                continue
+            if rule.resource.version is not None:
+                if rule.effect == "allow":
+                    if req.resource.version != rule.resource.version:
+                        continue
+                elif req.resource.version is not None and rule.resource.version != req.resource.version:
+                    continue
             if not _matches_principal(rule.principal, req.subject):
                 continue
             if not _matches_scope(rule.scope, req.scope):
@@ -2714,6 +3429,67 @@ def _clone_subject(s: Subject) -> Subject:
     return Subject(id=s.id, type=s.type, authenticated=s.authenticated, attributes=dict(s.attributes))
 
 
+def _is_well_formed_subject_dict(raw: Any) -> bool:
+    if isinstance(raw, Subject):
+        return (
+            isinstance(raw.id, str)
+            and len(raw.id) > 0
+            and raw.type in ("user", "agent", "service", "group")
+            and isinstance(raw.authenticated, bool)
+            and isinstance(raw.attributes, Mapping)
+        )
+    if not isinstance(raw, Mapping):
+        return False
+    rid = raw.get("id")
+    rtype = raw.get("type")
+    rauth = raw.get("authenticated")
+    rattrs = raw.get("attributes")
+    return (
+        isinstance(rid, str)
+        and len(rid) > 0
+        and rtype in ("user", "agent", "service", "group")
+        and isinstance(rauth, bool)
+        and (rattrs is None or isinstance(rattrs, Mapping))
+    )
+
+
+def _is_well_formed_delegation(raw: Any) -> bool:
+    if isinstance(raw, DelegationGrant):
+        return (
+            isinstance(raw.id, str)
+            and len(raw.id) > 0
+            and _is_well_formed_subject_dict(raw.from_subject)
+            and _is_well_formed_subject_dict(raw.to_subject)
+            and isinstance(raw.capability, str)
+            and len(raw.capability) > 0
+            and isinstance(raw.operations, list)
+            and all(isinstance(op, str) for op in raw.operations)
+            and isinstance(raw.expires_at, str)
+            and (raw.provenance is None or (isinstance(raw.provenance, list) and all(isinstance(t, str) for t in raw.provenance)))
+        )
+    if not isinstance(raw, Mapping):
+        return False
+    rid = raw.get("id")
+    raw_from = raw.get("from", raw.get("from_subject"))
+    raw_to = raw.get("to", raw.get("to_subject"))
+    cap = raw.get("capability")
+    ops = raw.get("operations")
+    exp = raw.get("expiresAt", raw.get("expires_at"))
+    prov = raw.get("provenance")
+    return (
+        isinstance(rid, str)
+        and len(rid) > 0
+        and _is_well_formed_subject_dict(raw_from)
+        and _is_well_formed_subject_dict(raw_to)
+        and isinstance(cap, str)
+        and len(cap) > 0
+        and isinstance(ops, list)
+        and all(isinstance(op, str) for op in ops)
+        and isinstance(exp, str)
+        and (prov is None or (isinstance(prov, list) and all(isinstance(t, str) for t in prov)))
+    )
+
+
 def _clone_delegation(grant: DelegationGrant) -> DelegationGrant:
     return DelegationGrant(
         id=grant.id,
@@ -2727,12 +3503,15 @@ def _clone_delegation(grant: DelegationGrant) -> DelegationGrant:
         parent_grant_id=grant.parent_grant_id,
         max_depth=grant.max_depth,
         obligations=copy.deepcopy(grant.obligations) if grant.obligations is not None else None,
+        provenance=list(grant.provenance) if grant.provenance else None,
     )
 
 
 def _delegation_structurally_matches(stored: DelegationGrant, candidate: DelegationGrant) -> bool:
     if stored is candidate:
         return True
+    if not _is_well_formed_delegation(candidate):
+        return False
     if (
         stored.id != candidate.id
         or stored.from_subject.id != candidate.from_subject.id
@@ -2751,9 +3530,16 @@ def _delegation_structurally_matches(stored: DelegationGrant, candidate: Delegat
         return False
     if sorted(stored.operations) != sorted(candidate.operations):
         return False
-    if canonical_json(stored.scope) != canonical_json(candidate.scope):
+    stored_prov = sorted(stored.provenance or [])
+    cand_prov = sorted(candidate.provenance or [])
+    if stored_prov != cand_prov:
         return False
-    if canonical_json(stored.obligations) != canonical_json(candidate.obligations):
+    try:
+        if canonical_json(stored.scope) != canonical_json(candidate.scope):
+            return False
+        if canonical_json(stored.obligations) != canonical_json(candidate.obligations):
+            return False
+    except Exception:
         return False
     return True
 
@@ -2783,6 +3569,9 @@ class _ActiveSubscription:
     context: RequestContext
     decision: Decision
     scope: Scope | None = None
+    purpose: str | None = None
+    delegation: DelegationGrant | None = None
+    confirmed: bool = False
     event_callbacks: list[Callable[[ResourceEvent], None]] = field(default_factory=list)
     access_removed_callbacks: list[Callable[[ResourceEvent], None]] = field(default_factory=list)
     closed: bool = False
@@ -2802,6 +3591,7 @@ class _IdempotencyEntry:
     input_hash: str | None
     receipt: Receipt
     result: Any = None
+    provenance_tags: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -2843,6 +3633,8 @@ class Grantbound:
         self._persistent_receipt_sink: PersistentReceiptSink | None = None
         if receipts is not None:
             self.receipts: ReceiptSink = receipts
+            if isinstance(receipts, PersistentReceiptSink):
+                self._persistent_receipt_sink = receipts
         elif persistence is not None:
             self._persistent_receipt_sink = PersistentReceiptSink(persistence, hash_chain=hash_chain_receipts)
             self.receipts = self._persistent_receipt_sink
@@ -2886,7 +3678,7 @@ class Grantbound:
         self._in_flight_idempotency: dict[str, _InFlightIdempotency] = {}
         self._rate_limit_windows: OrderedDict[str, list[int]] = OrderedDict()
         self._budget_spent: OrderedDict[str, tuple[int, int]] = OrderedDict()
-        self._reversed_receipts: set[str] = set()
+        self._reversed_receipts: OrderedDict[str, None] = OrderedDict()
         self._pending_persistence_tasks: set[asyncio.Task[Any]] = set()
         self._deferred_persistence_coros: list[tuple[Callable[[], Awaitable[Any]], str]] = []
         self._persistence_errors: list[Exception] = []
@@ -2981,12 +3773,19 @@ class Grantbound:
                     if sub in subs:
                         subs.remove(sub)
                     continue
-                next_decision = (
-                    self._authorize_read_or_delegated_sync(sub.subject, res, sub.context, sub.scope)
+                evaluated = (
+                    self._authorize_read_or_delegated_with_grant_sync(
+                        sub.subject, res, sub.context, sub.scope, sub.purpose, sub.delegation
+                    )
                     if res is not None
                     else None
                 )
-                if next_decision is None or next_decision.effect != "allow":
+                next_decision = evaluated[0] if evaluated is not None else None
+                if (
+                    next_decision is None
+                    or next_decision.effect != "allow"
+                    or (not sub.confirmed and self._obligations_require_confirmation(next_decision.obligations))
+                ):
                     self._revoke_subscription(sub, subs, resource_id)
                 else:
                     sub.decision = next_decision
@@ -3016,6 +3815,30 @@ class Grantbound:
             if entry.expires_at <= now_ms:
                 del self._action_tokens[tok]
 
+    def _store_action_token(self, token: str, entry: _ActionTokenEntry) -> None:
+        now_ms = dt_to_epoch_ms(self._clock())
+        same_audience: list[str] = []
+        other_audience: list[str] = []
+        for k, v in list(self._action_tokens.items()):
+            if v.subject_id == entry.subject_id:
+                if v.expires_at <= now_ms:
+                    self._action_tokens.pop(k, None)
+                    continue
+                if v.audience == entry.audience:
+                    same_audience.append(k)
+                else:
+                    other_audience.append(k)
+        subject_count = len(same_audience) + len(other_audience)
+        if subject_count >= MAX_ACTION_TOKENS_PER_SUBJECT:
+            to_evict = subject_count - MAX_ACTION_TOKENS_PER_SUBJECT + 1
+            for k in (same_audience + other_audience)[:to_evict]:
+                self._action_tokens.pop(k, None)
+        if len(self._action_tokens) >= MAX_ACTION_TOKENS:
+            for k, v in list(self._action_tokens.items()):
+                if v.expires_at <= now_ms:
+                    self._action_tokens.pop(k, None)
+        _set_bounded(self._action_tokens, token, entry, MAX_ACTION_TOKENS)
+
     def _prune_expired_prepared(self) -> None:
         if len(self._prepared) < MAX_PREPARED_ENTRIES:
             return
@@ -3044,10 +3867,22 @@ class Grantbound:
 
         return _unsub
 
-    def verify_receipt_chain(self) -> ReceiptChainVerification:
+    def verify_receipt_chain(
+        self,
+        *,
+        verify_signature: Callable[[Receipt], bool] | None = None,
+        allow_legacy_scrubbed: bool = False,
+    ) -> ReceiptChainVerification:
         if hasattr(self.receipts, "verify_chain") and callable(self.receipts.verify_chain):
-            return self.receipts.verify_chain()
-        return verify_receipt_chain(self.receipts.all())
+            return self.receipts.verify_chain(
+                verify_signature=verify_signature,
+                allow_legacy_scrubbed=allow_legacy_scrubbed,
+            )
+        return verify_receipt_chain(
+            self.receipts.all(),
+            verify_signature=verify_signature,
+            allow_legacy_scrubbed=allow_legacy_scrubbed,
+        )
 
     async def hydrate(self, *, replace_policies: bool | None = None) -> None:
         if self._persistence is None:
@@ -3078,15 +3913,38 @@ class Grantbound:
             if match:
                 min_revision = int(match.group(1))
         should_replace_policies = replace_policies if replace_policies is not None else self._hydrated_once
-        self.policy.load_snapshot(policies, min_revision=min_revision, replace_existing=should_replace_policies)
+        self.policy.load_snapshot(
+            policies,
+            min_revision=min_revision,
+            replace_existing=should_replace_policies,
+            allow_system=True,
+        )
         self._delegations.clear()
         for grant in delegations:
             self._delegations[grant.id] = _clone_delegation(grant)
         if self._persistent_receipt_sink is not None:
             await self._persistent_receipt_sink.hydrate()
+        if hasattr(self._persistence, "consumed_confirmation_tokens") and callable(
+            self._persistence.consumed_confirmation_tokens
+        ):
+            try:
+                tokens = await self._persistence.consumed_confirmation_tokens(MAX_CONSUMED_PREPARED)
+                for tok in tokens:
+                    tkey = str(tok.get("tokenKey", ""))
+                    tkind = str(tok.get("kind", ""))
+                    if tkind == "approval_jti" or tkey.startswith("jti:"):
+                        jti = tkey[4:] if tkey.startswith("jti:") else tkey
+                        _add_bounded(self._consumed_approval_jtis, jti, MAX_CONSUMED_PREPARED)
+                    elif tkind == "confirmation_hash" or tkey.startswith("hash:"):
+                        h = tkey[5:] if tkey.startswith("hash:") else tkey
+                        _add_bounded(self._consumed_prepared_hashes, h, MAX_CONSUMED_PREPARED)
+            except Exception as exc:
+                logger.warning("Grantbound consumed_confirmation_tokens hydrate skipped: %s", exc)
         self._hydrated_once = True
 
     def register(self, resource: Resource) -> None:
+        if not isinstance(resource.id, str) or len(resource.id) == 0 or _has_control_chars(resource.id):
+            raise ValueError("GB_INVALID_RESOURCE_ID")
         registered = _apply_delete_defaults(resource)
         self._resources[registered.id] = registered
         self._code_registered_resource_ids.add(registered.id)
@@ -3189,12 +4047,41 @@ class Grantbound:
             payload["requestId"] = rid
         return canonical_confirmation_hash(payload, self._confirmation_key)
 
-    def requires_confirmation(self, cap: Capability, decision: Decision) -> bool:
-        return cap.confirmation != "none" or any(
+    def _obligations_require_confirmation(self, obligations: Sequence[Obligation]) -> bool:
+        return any(
             ob.get("type") in ("preview_changes", "human_review")
             or (ob.get("type") == "require_confirmation" and ob.get("mode") != "none")
-            for ob in decision.obligations
+            for ob in obligations
         )
+
+    def requires_confirmation(self, cap: Capability, decision: Decision) -> bool:
+        return cap.confirmation != "none" or self._obligations_require_confirmation(decision.obligations)
+
+    async def _is_confirmation_hash_consumed(self, input_hash: str) -> bool:
+        if input_hash in self._consumed_prepared_hashes:
+            return True
+        if self._persistence is not None and hasattr(self._persistence, "is_confirmation_token_consumed"):
+            try:
+                consumed = await self._persistence.is_confirmation_token_consumed(f"hash:{input_hash}")
+                if consumed:
+                    _add_bounded(self._consumed_prepared_hashes, input_hash, MAX_CONSUMED_PREPARED)
+                    return True
+            except Exception as exc:
+                logger.error("Grantbound persistence is_confirmation_token_consumed failed: %s", exc)
+                return True
+        return False
+
+    async def _mark_confirmation_hash_consumed(self, input_hash: str) -> bool:
+        if input_hash in self._consumed_prepared_hashes:
+            return False
+        _add_bounded(self._consumed_prepared_hashes, input_hash, MAX_CONSUMED_PREPARED)
+        if self._persistence is not None and hasattr(self._persistence, "consume_confirmation_token"):
+            try:
+                return await self._persistence.consume_confirmation_token(f"hash:{input_hash}", "confirmation_hash")
+            except Exception as exc:
+                logger.error("Grantbound persistence consume_confirmation_token failed: %s", exc)
+                return False
+        return True
 
     def issue_approval_token(
         self,
@@ -3203,8 +4090,10 @@ class Grantbound:
         subject_id: str,
         approver_id: str,
         request_id: str | None = None,
-        expires_in_ms: int = DEFAULT_PREPARED_TTL_MS,
+        expires_in_ms: int | float = DEFAULT_PREPARED_TTL_MS,
     ) -> str:
+        if not _is_finite_number(expires_in_ms) or expires_in_ms <= 0 or expires_in_ms > MAX_APPROVAL_TOKEN_TTL_MS:
+            raise ValueError("GB_INVALID_INPUT:INVALID_EXPIRES_IN_MS")
         payload: dict[str, Any] = {
             "v": 1,
             "jti": self._nonce(),
@@ -3212,7 +4101,7 @@ class Grantbound:
             "subjectId": subject_id,
             "approverId": approver_id,
             "policyVersion": self.policy.version(),
-            "expiresAt": dt_to_epoch_ms(self._clock()) + expires_in_ms,
+            "expiresAt": dt_to_epoch_ms(self._clock()) + int(expires_in_ms),
         }
         if request_id is not None:
             payload["requestId"] = request_id
@@ -3270,6 +4159,13 @@ class Grantbound:
                 return ApprovalTokenVerification(valid=False, reason="TOKEN_ALREADY_USED")
             if consume:
                 _add_bounded(self._consumed_approval_jtis, token_id, MAX_CONSUMED_PREPARED)
+                if self._persistence is not None and hasattr(self._persistence, "consume_confirmation_token"):
+                    persist = self._persistence
+                    exp_iso = to_iso_ms(epoch_ms_to_dt(payload["expiresAt"]))
+                    self._track_persistence(
+                        lambda tid=token_id, e=exp_iso: persist.consume_confirmation_token(f"jti:{tid}", "approval_jti", e),
+                        "consume_confirmation_token",
+                    )
             return ApprovalTokenVerification(valid=True, approver_id=payload["approverId"])
         except Exception:
             return ApprovalTokenVerification(valid=False, reason="MALFORMED_PAYLOAD")
@@ -3292,12 +4188,55 @@ class Grantbound:
         else:
             raise ValueError("GB_RESOURCE_NOT_FOUND")
 
+    def _resolve_request_resource(self, req: AuthorizationRequest) -> AuthorizationRequest:
+        if req.resource.version is not None:
+            return req
+        registered = self._resources.get(req.resource.id)
+        if registered is None:
+            return req
+        return AuthorizationRequest(
+            request_id=req.request_id,
+            subject=req.subject,
+            operation=req.operation,
+            resource=ResourceRef(id=req.resource.id, version=registered.version, ids=req.resource.ids),
+            scope=req.scope,
+            proposed_input=req.proposed_input,
+            purpose=req.purpose,
+            context=req.context,
+        )
+
+    def _field_filter_for(self, obligations: Sequence[Obligation]) -> list[FieldPermission] | None:
+        redacted_paths = list(
+            dict.fromkeys(
+                p
+                for ob in obligations
+                if ob.get("type") == "redact"
+                for p in ob.get("fields", [])
+            )
+        )
+        return [FieldPermission(path=p, readable=False, writable=False) for p in redacted_paths] if redacted_paths else None
+
+    def _merge_direct_and_delegated_decision(self, direct: Decision, delegated: Decision) -> Decision:
+        matched_policies = list(dict.fromkeys([*direct.matched_policies, *delegated.matched_policies]))
+        obligations = [*copy.deepcopy(direct.obligations), *copy.deepcopy(delegated.obligations)]
+        field_filter = self._field_filter_for(obligations)
+        return Decision(
+            request_id=direct.request_id,
+            effect="allow",
+            reason_code=direct.reason_code,
+            matched_policies=matched_policies,
+            obligations=obligations,
+            policy_version=direct.policy_version,
+            expires_at=direct.expires_at or delegated.expires_at,
+            field_filter=field_filter,
+        )
+
     def authorize_sync(
         self,
         request: AuthorizationRequest | Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> Decision:
-        req = AuthorizationRequest.from_input(request if request is not None else kwargs)
+        req = self._resolve_request_resource(AuthorizationRequest.from_input(request if request is not None else kwargs))
         request_id = req.request_id or self._nonce()
         if not is_known_operation(req.operation):
             return Decision(
@@ -3310,8 +4249,17 @@ class Grantbound:
             )
         resource_obj = self._resources.get(req.resource.id)
         ceiling = req.context.get("sensitivityCeiling", req.context.get("sensitivity_ceiling"))
-        if resource_obj is not None and isinstance(ceiling, str) and ceiling in SENSITIVITY_RANK:
-            if SENSITIVITY_RANK[resource_obj.sensitivity] > SENSITIVITY_RANK[ceiling]:  # type: ignore[index]
+        if ceiling is not None:
+            if not isinstance(ceiling, str) or ceiling not in SENSITIVITY_RANK:
+                return Decision(
+                    request_id=request_id,
+                    effect="deny",
+                    reason_code="SENSITIVITY_CEILING_EXCEEDED",
+                    matched_policies=[],
+                    obligations=[],
+                    policy_version=self.policy.version(),
+                )
+            if resource_obj is not None and SENSITIVITY_RANK[resource_obj.sensitivity] > SENSITIVITY_RANK[ceiling]:  # type: ignore[index]
                 return Decision(
                     request_id=request_id,
                     effect="deny",
@@ -3378,19 +4326,7 @@ class Grantbound:
 
         combined = [*effective, *escalate_rules] if escalate_rules else effective
         obligations = _obligations_of(combined)
-        redacted_paths = list(
-            dict.fromkeys(
-                p
-                for ob in obligations
-                if ob.get("type") == "redact"
-                for p in ob.get("fields", [])
-            )
-        )
-        field_filter = (
-            [FieldPermission(path=p, readable=False, writable=False) for p in redacted_paths]
-            if redacted_paths
-            else None
-        )
+        field_filter = self._field_filter_for(obligations)
         return Decision(
             request_id=request_id,
             effect="allow",
@@ -3406,19 +4342,22 @@ class Grantbound:
         return [self.authorize_sync(req) for req in requests]
 
     def _escalate_rules_for(self, request: AuthorizationRequest) -> list[Policy]:
-        return [rule for rule in self.policy.matching(request, self._clock()) if rule.effect == "escalate"]
+        resolved = self._resolve_request_resource(request)
+        return [rule for rule in self.policy.matching(resolved, self._clock()) if rule.effect == "escalate"]
 
     def is_discoverable_sync(
         self,
         res: Resource,
         subject_value: Subject,
         context: RequestContext | None = None,
+        scope: Scope | None = None,
     ) -> bool:
         ctx = dict(context or {})
         req = AuthorizationRequest(
             subject=subject_value,
             operation="discover",
             resource=ResourceRef(id=res.id, version=res.version),
+            scope=scope,
             purpose=ctx.get("purpose"),
             context=ctx,
         )
@@ -3426,7 +4365,31 @@ class Grantbound:
         if d.effect == "allow":
             return True
         if d.reason_code == "NO_MATCHING_ALLOW":
-            grants = self._active_delegations_for(subject_value.id, res.id, "discover", ctx.get("purpose"))
+            grants = self._active_delegations_for(subject_value.id, res.id, "discover", ctx.get("purpose"), scope)
+            return any(self._resolve_delegated_decision_sync(grant, req, d) is not None for grant in grants)
+        return False
+
+    def is_inspectable_sync(
+        self,
+        res: Resource,
+        subject_value: Subject,
+        context: RequestContext | None = None,
+        scope: Scope | None = None,
+    ) -> bool:
+        ctx = dict(context or {})
+        req = AuthorizationRequest(
+            subject=subject_value,
+            operation="inspect",
+            resource=ResourceRef(id=res.id, version=res.version),
+            scope=scope,
+            purpose=ctx.get("purpose"),
+            context=ctx,
+        )
+        d = self.authorize_sync(req)
+        if d.effect == "allow":
+            return True
+        if d.reason_code == "NO_MATCHING_ALLOW":
+            grants = self._active_delegations_for(subject_value.id, res.id, "inspect", ctx.get("purpose"), scope)
             return any(self._resolve_delegated_decision_sync(grant, req, d) is not None for grant in grants)
         return False
 
@@ -3442,7 +4405,7 @@ class Grantbound:
         request: AuthorizationRequest | Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> SimulateResult:
-        req = AuthorizationRequest.from_input(request if request is not None else kwargs)
+        req = self._resolve_request_resource(AuthorizationRequest.from_input(request if request is not None else kwargs))
         decision = await self.authorize(req)
         matched_policies = self.policy.matching(req, self._clock())
         matching_delegations = self._active_delegations_for(
@@ -3506,6 +4469,26 @@ class Grantbound:
             current = parent
         return chain
 
+    def _delegation_chain_provenance(self, grant: DelegationGrant) -> list[str]:
+        chain = self._resolve_delegation_chain(grant)
+        if not chain:
+            return _merge_provenance(grant.provenance)
+        return _merge_provenance(*(hop.provenance for hop in chain))
+
+    def _quota_subjects_for(self, subject_id: str, grant: DelegationGrant | None = None) -> list[str]:
+        out: list[str] = [subject_id]
+        seen: set[str] = {subject_id}
+        if grant is not None:
+            chain = self._resolve_delegation_chain(grant) or [grant]
+            for hop in chain:
+                if hop.from_subject.id not in seen:
+                    seen.add(hop.from_subject.id)
+                    out.append(hop.from_subject.id)
+                if hop.to_subject.id not in seen:
+                    seen.add(hop.to_subject.id)
+                    out.append(hop.to_subject.id)
+        return out
+
     def _resolve_delegated_decision_sync(
         self,
         grant: DelegationGrant,
@@ -3528,15 +4511,32 @@ class Grantbound:
         if not root_from.authenticated:
             return None
 
+        chain_prov = _merge_provenance(request.context.get("provenance"), *(hop.provenance for hop in chain))
+        tainted_ctx = {**request.context, "provenance": chain_prov} if chain_prov else request.context
+        tainted_req = (
+            AuthorizationRequest(
+                request_id=request.request_id,
+                subject=request.subject,
+                operation=request.operation,
+                resource=request.resource,
+                scope=request.scope,
+                proposed_input=request.proposed_input,
+                purpose=request.purpose,
+                context=tainted_ctx,
+            )
+            if chain_prov
+            else request
+        )
+
         root_req = AuthorizationRequest(
-            request_id=request.request_id,
+            request_id=tainted_req.request_id,
             subject=root_from,
-            operation=request.operation,
-            resource=request.resource,
-            scope=request.scope,
-            proposed_input=request.proposed_input,
-            purpose=request.purpose,
-            context=request.context,
+            operation=tainted_req.operation,
+            resource=tainted_req.resource,
+            scope=tainted_req.scope,
+            proposed_input=tainted_req.proposed_input,
+            purpose=tainted_req.purpose,
+            context=tainted_req.context,
         )
         root_decision = self.authorize_sync(root_req)
         collected_obligations: list[Obligation] = []
@@ -3546,14 +4546,14 @@ class Grantbound:
             if root_decision.reason_code in ("EXPLICIT_DENY", "SENSITIVITY_CEILING_EXCEEDED") or self._strict_delegation:
                 return None
             del_req = AuthorizationRequest(
-                request_id=request.request_id,
+                request_id=tainted_req.request_id,
                 subject=root_from,
                 operation="delegate",
-                resource=request.resource,
-                scope=request.scope,
-                proposed_input=request.proposed_input,
-                purpose=request.purpose,
-                context=request.context,
+                resource=tainted_req.resource,
+                scope=tainted_req.scope,
+                proposed_input=tainted_req.proposed_input,
+                purpose=tainted_req.purpose,
+                context=tainted_req.context,
             )
             del_decision = self.authorize_sync(del_req)
             if del_decision.effect != "allow":
@@ -3574,14 +4574,14 @@ class Grantbound:
             if not intermediate.authenticated:
                 return None
             inter_req = AuthorizationRequest(
-                request_id=request.request_id,
+                request_id=tainted_req.request_id,
                 subject=intermediate,
-                operation=request.operation,
-                resource=request.resource,
-                scope=request.scope,
-                proposed_input=request.proposed_input,
-                purpose=request.purpose,
-                context=request.context,
+                operation=tainted_req.operation,
+                resource=tainted_req.resource,
+                scope=tainted_req.scope,
+                proposed_input=tainted_req.proposed_input,
+                purpose=tainted_req.purpose,
+                context=tainted_req.context,
             )
             inter_decision = self.authorize_sync(inter_req)
             if inter_decision.reason_code in ("EXPLICIT_DENY", "SENSITIVITY_CEILING_EXCEEDED"):
@@ -3594,11 +4594,12 @@ class Grantbound:
             if hop.obligations:
                 collected_obligations.extend(hop.obligations)
 
-        for rule in self._escalate_rules_for(request):
+        for rule in self._escalate_rules_for(tainted_req):
             matched_policies.append(rule.id)
             if rule.obligations:
                 collected_obligations.extend(rule.obligations)
 
+        field_filter = self._field_filter_for(collected_obligations)
         return Decision(
             request_id=base_decision.request_id,
             effect="allow",
@@ -3607,8 +4608,124 @@ class Grantbound:
             obligations=collected_obligations,
             policy_version=base_decision.policy_version,
             expires_at=base_decision.expires_at,
-            field_filter=base_decision.field_filter,
+            field_filter=field_filter,
         )
+
+    def _authorize_read_or_delegated_with_grant_sync(
+        self,
+        subject_value: Subject,
+        res: Resource,
+        context: RequestContext,
+        scope: Scope | None = None,
+        purpose_override: str | None = None,
+        explicit_delegation: DelegationGrant | Mapping[str, Any] | None = None,
+    ) -> tuple[Decision, DelegationGrant | None, RequestContext]:
+        purpose = purpose_override if purpose_override is not None else context.get("purpose")
+        if explicit_delegation is not None:
+            if not subject_value.authenticated or not _is_well_formed_delegation(explicit_delegation):
+                return (
+                    Decision(
+                        request_id=self._nonce(),
+                        effect="deny",
+                        reason_code="INVALID_DELEGATION",
+                        matched_policies=[],
+                        obligations=[],
+                        policy_version=self.policy.version(),
+                    ),
+                    None,
+                    context,
+                )
+            g = DelegationGrant.from_dict(explicit_delegation)
+            if (
+                not self._is_delegation_chain_valid(g)
+                or g.to_subject.id != subject_value.id
+                or not matches_resource_pattern(g.capability, res.id)
+                or "read" not in g.operations
+                or (bool(g.purpose) and g.purpose != purpose)
+                or not _matches_scope(g.scope, scope)
+            ):
+                return (
+                    Decision(
+                        request_id=self._nonce(),
+                        effect="deny",
+                        reason_code="INVALID_DELEGATION",
+                        matched_policies=[],
+                        obligations=[],
+                        policy_version=self.policy.version(),
+                    ),
+                    None,
+                    context,
+                )
+            stored_grant = self._delegations.get(g.id)
+            if stored_grant is None:
+                return (
+                    Decision(
+                        request_id=self._nonce(),
+                        effect="deny",
+                        reason_code="INVALID_DELEGATION",
+                        matched_policies=[],
+                        obligations=[],
+                        policy_version=self.policy.version(),
+                    ),
+                    None,
+                    context,
+                )
+            merged_prov = _merge_provenance(context.get("provenance"), self._delegation_chain_provenance(stored_grant))
+            eval_ctx = {**context, "provenance": merged_prov} if merged_prov else context
+            req = AuthorizationRequest(
+                subject=subject_value,
+                operation="read",
+                resource=ResourceRef(id=res.id, version=res.version),
+                scope=scope,
+                purpose=purpose,
+                context=eval_ctx,
+            )
+            direct_decision = self.authorize_sync(req)
+            if direct_decision.effect == "deny" and direct_decision.reason_code != "NO_MATCHING_ALLOW":
+                return direct_decision, None, eval_ctx
+            delegated = self._resolve_delegated_decision_sync(stored_grant, req, direct_decision)
+            if delegated is None:
+                if direct_decision.effect == "allow":
+                    return (
+                        Decision(
+                            request_id=direct_decision.request_id,
+                            effect="deny",
+                            reason_code="DELEGATION_DENIED",
+                            matched_policies=list(direct_decision.matched_policies),
+                            obligations=copy.deepcopy(direct_decision.obligations),
+                            policy_version=direct_decision.policy_version,
+                            expires_at=direct_decision.expires_at,
+                        ),
+                        None,
+                        eval_ctx,
+                    )
+                return direct_decision, None, eval_ctx
+            combined = (
+                self._merge_direct_and_delegated_decision(direct_decision, delegated)
+                if direct_decision.effect == "allow"
+                else delegated
+            )
+            return combined, stored_grant, eval_ctx
+
+        req = AuthorizationRequest(
+            subject=subject_value,
+            operation="read",
+            resource=ResourceRef(id=res.id, version=res.version),
+            scope=scope,
+            purpose=purpose,
+            context=context,
+        )
+        decision = self.authorize_sync(req)
+        if decision.effect == "allow":
+            return decision, None, context
+        if decision.reason_code == "NO_MATCHING_ALLOW" and subject_value.authenticated:
+            for grant in self._active_delegations_for(subject_value.id, res.id, "read", purpose, scope):
+                delegated = self._resolve_delegated_decision_sync(grant, req, decision)
+                if delegated is not None:
+                    merged_prov = _merge_provenance(context.get("provenance"), self._delegation_chain_provenance(grant))
+                    eval_ctx = {**context, "provenance": merged_prov} if merged_prov else context
+                    return delegated, grant, eval_ctx
+        return decision, None, context
 
     def _authorize_read_or_delegated_sync(
         self,
@@ -3617,22 +4734,7 @@ class Grantbound:
         context: RequestContext,
         scope: Scope | None = None,
     ) -> Decision:
-        req = AuthorizationRequest(
-            subject=subject_value,
-            operation="read",
-            resource=ResourceRef(id=res.id, version=res.version),
-            scope=scope,
-            purpose=context.get("purpose"),
-            context=context,
-        )
-        decision = self.authorize_sync(req)
-        if decision.effect == "allow":
-            return decision
-        if decision.reason_code == "NO_MATCHING_ALLOW" and subject_value.authenticated:
-            for grant in self._active_delegations_for(subject_value.id, res.id, "read", context.get("purpose"), scope):
-                delegated = self._resolve_delegated_decision_sync(grant, req, decision)
-                if delegated is not None:
-                    return delegated
+        decision, _, _ = self._authorize_read_or_delegated_with_grant_sync(subject_value, res, context, scope)
         return decision
 
     def _active_delegations_for(
@@ -3818,8 +4920,7 @@ class Grantbound:
                 if issue_tokens:
                     action_token = _b64url_encode(secrets.token_bytes(24))
                     audience = str(ctx.get("channel") or "default")
-                    _set_bounded(
-                        self._action_tokens,
+                    self._store_action_token(
                         action_token,
                         _ActionTokenEntry(
                             capability=cap.id,
@@ -3828,7 +4929,6 @@ class Grantbound:
                             audience=audience,
                             expires_at=dt_to_epoch_ms(self._clock()) + 5 * 60_000,
                         ),
-                        MAX_ACTION_TOKENS,
                     )
                 authorized = AuthorizedCapability(
                     id=cap.id,
@@ -3843,6 +4943,7 @@ class Grantbound:
                     ui_hints=cap.ui_hints,
                     obligations=copy.deepcopy(d.obligations),
                     action_token=action_token,
+                    provenance_tags=list(cap.provenance_tags) if cap.provenance_tags else None,
                 )
                 capabilities_out.append(authorized)
                 parent = next((r for r in resources_out if r.ref.id == cap.id), None)
@@ -3880,49 +4981,57 @@ class Grantbound:
 
     def _evaluate_quotas(
         self,
-        subject_id: str,
+        subject_ids: str | Sequence[str],
         target_id: str,
         obligations: Sequence[Obligation],
         context: RequestContext,
     ) -> tuple[bool, str | None, dict[str, list[int]], dict[str, tuple[int, int]]]:
+        subjects = [subject_ids] if isinstance(subject_ids, str) else list(subject_ids)
         pending_rate_limits: dict[str, list[int]] = {}
         pending_budgets: dict[str, tuple[int, int]] = {}
+        seen_rate_keys: set[str] = set()
+        seen_budget_keys: set[str] = set()
         now_ms = dt_to_epoch_ms(self._clock())
         for ob in obligations:
             ob_type = ob.get("type")
             if ob_type == "rate_limit":
                 max_calls = ob["maxCalls"]
                 window_ms = ob["windowMs"]
-                key = f"{subject_id}:{target_id}:{window_ms}:{max_calls}"
-                if key in pending_rate_limits:
-                    current = pending_rate_limits[key]
-                else:
+                for sid in subjects:
+                    key = f"{sid}:{target_id}:{window_ms}:{max_calls}"
+                    if key in seen_rate_keys:
+                        continue
+                    seen_rate_keys.add(key)
                     current = [ts for ts in self._rate_limit_windows.get(key, []) if now_ms - ts < window_ms]
-                if len(current) >= max_calls:
-                    return False, "RATE_LIMIT_EXCEEDED", {}, {}
-                pending_rate_limits[key] = [*current, now_ms]
+                    if len(current) >= max_calls:
+                        return False, "RATE_LIMIT_EXCEEDED", {}, {}
+                    pending_rate_limits[key] = [*current, now_ms]
             elif ob_type == "budget_cap":
                 max_units = ob["maxUnits"]
                 window_ms = ob.get("windowMs", ob.get("window_ms"))
-                key = f"{subject_id}:{target_id}:{window_ms if window_ms is not None else 'total'}"
                 units = context.get("budgetUnits", context.get("budget_units", 1))
                 if units is None:
                     units = 1
                 if not _is_int_strict(units) or int(units) < 1:
                     return False, "INVALID_BUDGET_UNITS", {}, {}
                 units_int = int(units)
-                existing = pending_budgets.get(key) or self._budget_spent.get(key)
-                expired = (
-                    existing is not None
-                    and _is_finite_number(window_ms)
-                    and window_ms > 0
-                    and (now_ms - existing[1] >= window_ms)
-                )
-                spent = 0 if (existing is None or expired) else existing[0]
-                window_start_ms = now_ms if (existing is None or expired) else existing[1]
-                if spent + units_int > max_units:
-                    return False, "BUDGET_EXCEEDED", {}, {}
-                pending_budgets[key] = (spent + units_int, window_start_ms)
+                for sid in subjects:
+                    key = f"{sid}:{target_id}:{window_ms if window_ms is not None else 'total'}:{max_units}"
+                    if key in seen_budget_keys:
+                        continue
+                    seen_budget_keys.add(key)
+                    existing = self._budget_spent.get(key)
+                    expired = (
+                        existing is not None
+                        and _is_finite_number(window_ms)
+                        and window_ms > 0
+                        and (now_ms - existing[1] >= window_ms)
+                    )
+                    spent = 0 if (existing is None or expired) else existing[0]
+                    window_start_ms = now_ms if (existing is None or expired) else existing[1]
+                    if spent + units_int > max_units:
+                        return False, "BUDGET_EXCEEDED", {}, {}
+                    pending_budgets[key] = (spent + units_int, window_start_ms)
         return True, None, pending_rate_limits, pending_budgets
 
     def _commit_quotas(
@@ -3950,21 +5059,28 @@ class Grantbound:
         res = self._resources.get(resource)
         if res is None or res.read is None:
             raise RuntimeError("GB_RESOURCE_NOT_READABLE")
+        snapped_query = _snapshot_plain_data(query) if query is not None else None
+        snapped_fields = _snapshot_plain_data(fields) if fields is not None else None
+        snapped_scope = _snapshot_plain_data(scope) if scope is not None else None
         ctx = dict(context or {})
         eff_purpose = purpose if purpose is not None else ctx.get("purpose")
-        eval_ctx = {**ctx, "fields": fields} if (fields is not None and "fields" not in ctx) else ctx
+        eval_ctx = dict(ctx)
+        if snapped_fields is not None:
+            eval_ctx["fields"] = snapped_fields
+        else:
+            eval_ctx.pop("fields", None)
         ref = ResourceRef(id=res.id, version=res.version)
         auth_req = AuthorizationRequest(
             subject=subject,
             operation="read",
             resource=ref,
-            scope=scope,
+            scope=snapped_scope,
             purpose=eff_purpose,
             context=eval_ctx,
         )
         decision = await self.authorize(auth_req)
         if decision.effect != "allow" and decision.reason_code == "NO_MATCHING_ALLOW" and subject.authenticated:
-            for grant in self._active_delegations_for(subject.id, res.id, "read", eff_purpose, scope):
+            for grant in self._active_delegations_for(subject.id, res.id, "read", eff_purpose, snapped_scope):
                 delegated_dec = self._resolve_delegated_decision_sync(grant, auth_req, decision)
                 if delegated_dec is not None:
                     decision = delegated_dec
@@ -3973,12 +5089,12 @@ class Grantbound:
             raise PermissionError(f"GB_NOT_AUTHORIZED:{decision.reason_code}")
 
         read_input: dict[str, Any] = {}
-        if query is not None:
-            read_input["query"] = query
-        if fields is not None:
-            read_input["fields"] = fields
-        if scope is not None:
-            read_input["scope"] = scope
+        if snapped_query is not None:
+            read_input["query"] = snapped_query
+        if snapped_fields is not None:
+            read_input["fields"] = snapped_fields
+        if snapped_scope is not None:
+            read_input["scope"] = snapped_scope
 
         base_binding: dict[str, Any] = {
             "capability": res.id,
@@ -3987,8 +5103,8 @@ class Grantbound:
             "policyVersion": decision.policy_version,
             "subjectId": subject.id,
         }
-        if scope is not None:
-            base_binding["scope"] = scope
+        if snapped_scope is not None:
+            base_binding["scope"] = snapped_scope
         if eff_purpose is not None:
             base_binding["purpose"] = eff_purpose
         base_input_hash = canonical_confirmation_hash(base_binding, self._confirmation_key)
@@ -4026,18 +5142,14 @@ class Grantbound:
             MAX_PREPARED_ENTRIES,
         )
         _set_bounded(self._prepared_by_hash, input_hash, decision.request_id, MAX_PREPARED_ENTRIES)
-        requires_conf = any(
-            ob.get("type") in ("preview_changes", "human_review")
-            or (ob.get("type") == "require_confirmation" and ob.get("mode") != "none")
-            for ob in decision.obligations
-        )
+        requires_conf = self._obligations_require_confirmation(decision.obligations)
         prep_req = PreparedReadRequest(
             request_id=decision.request_id,
             subject=subject,
             resource=resource,
-            query=query,
-            fields=fields,
-            scope=scope,
+            query=snapped_query,
+            fields=snapped_fields,
+            scope=snapped_scope,
             purpose=eff_purpose,
             context=eval_ctx,
         )
@@ -4091,48 +5203,38 @@ class Grantbound:
         res = self._resources.get(resource)
         if res is None or res.read is None:
             raise RuntimeError("GB_RESOURCE_NOT_READABLE")
+
+        snapped_query = _snapshot_plain_data(query) if query is not None else None
+        snapped_fields = _snapshot_plain_data(fields) if fields is not None else None
+        snapped_scope = _snapshot_plain_data(scope) if scope is not None else None
         ctx = dict(context or {})
         eff_purpose = purpose if purpose is not None else ctx.get("purpose")
-        eval_ctx = {**ctx, "fields": fields} if (fields is not None and "fields" not in ctx) else ctx
-        ref = ResourceRef(id=res.id, version=res.version)
-        auth_req = AuthorizationRequest(
-            request_id=request_id,
-            subject=subject,
-            operation="read",
-            resource=ref,
-            scope=scope,
-            purpose=eff_purpose,
-            context=eval_ctx,
+        # Always bind eval_ctx["fields"] strictly to snapped_fields (never allow pre-populated context["fields"] to bypass fieldsWithin)
+        base_eval_ctx = dict(ctx)
+        if snapped_fields is not None:
+            base_eval_ctx["fields"] = snapped_fields
+        else:
+            base_eval_ctx.pop("fields", None)
+
+        decision, used_grant, eval_ctx = self._authorize_read_or_delegated_with_grant_sync(
+            subject, res, base_eval_ctx, snapped_scope, eff_purpose, delegation
         )
-        decision = await self.authorize(auth_req)
-        used_grant: DelegationGrant | None = None
-        if decision.effect != "allow" and decision.reason_code == "NO_MATCHING_ALLOW" and subject.authenticated:
-            candidates: list[DelegationGrant] = []
-            if delegation is not None:
-                g = DelegationGrant.from_dict(delegation)
-                if (
-                    self._is_delegation_chain_valid(g)
-                    and g.to_subject.id == subject.id
-                    and matches_resource_pattern(g.capability, res.id)
-                    and "read" in g.operations
-                    and (not g.purpose or g.purpose == eff_purpose)
-                    and _matches_scope(g.scope, scope)
-                ):
-                    stored = self._delegations.get(g.id)
-                    if stored is not None:
-                        candidates.append(stored)
-            else:
-                candidates.extend(self._active_delegations_for(subject.id, res.id, "read", eff_purpose, scope))
-            for candidate in candidates:
-                delegated_decision = self._resolve_delegated_decision_sync(candidate, auth_req, decision)
-                if delegated_decision is not None:
-                    used_grant = candidate
-                    decision = delegated_decision
-                    break
+        if request_id is not None:
+            decision = Decision(
+                request_id=request_id,
+                effect=decision.effect,
+                reason_code=decision.reason_code,
+                matched_policies=list(decision.matched_policies),
+                obligations=copy.deepcopy(decision.obligations),
+                policy_version=decision.policy_version,
+                expires_at=decision.expires_at,
+                field_filter=decision.field_filter,
+            )
 
         obo_raw = eval_ctx.get("onBehalfOf", eval_ctx.get("on_behalf_of"))
         obo = ActorRef.from_dict(obo_raw) if obo_raw is not None else None
-        prov = eval_ctx.get("provenance")
+        caller_prov = _merge_provenance(eval_ctx.get("provenance"))
+        prov_opt = caller_prov if caller_prov else None
 
         if decision.effect != "allow":
             await self._record_denied(
@@ -4141,19 +5243,19 @@ class Grantbound:
                 capability=res.id,
                 operation="read",
                 resource_refs=[ResourceRef(id=res.id)],
-                provenance=prov,
+                provenance=prov_opt,
                 decision=decision,
                 denied_subject=subject,
             )
             raise PermissionError(f"GB_NOT_AUTHORIZED:{decision.reason_code}")
 
         read_input: dict[str, Any] = {}
-        if query is not None:
-            read_input["query"] = query
-        if fields is not None:
-            read_input["fields"] = fields
-        if scope is not None:
-            read_input["scope"] = scope
+        if snapped_query is not None:
+            read_input["query"] = snapped_query
+        if snapped_fields is not None:
+            read_input["fields"] = snapped_fields
+        if snapped_scope is not None:
+            read_input["scope"] = snapped_scope
 
         base_read_binding: dict[str, Any] = {
             "capability": res.id,
@@ -4162,8 +5264,8 @@ class Grantbound:
             "policyVersion": decision.policy_version,
             "subjectId": subject.id,
         }
-        if scope is not None:
-            base_read_binding["scope"] = scope
+        if snapped_scope is not None:
+            base_read_binding["scope"] = snapped_scope
         if eff_purpose is not None:
             base_read_binding["purpose"] = eff_purpose
         base_read_input_hash = canonical_confirmation_hash(base_read_binding, self._confirmation_key)
@@ -4187,20 +5289,32 @@ class Grantbound:
                 expires_at=decision.expires_at,
             )
 
+        async def _deny_read(reason: str, input_hash: str) -> None:
+            denied_dec = Decision(
+                request_id=decision.request_id,
+                effect="deny",
+                reason_code=reason,
+                matched_policies=list(decision.matched_policies),
+                obligations=copy.deepcopy(decision.obligations),
+                policy_version=decision.policy_version,
+                expires_at=decision.expires_at,
+            )
+            await self._record_denied(
+                actor=_receipt_actor(subject),
+                on_behalf_of=obo,
+                capability=res.id,
+                operation="read",
+                resource_refs=[ResourceRef(id=res.id)],
+                provenance=prov_opt,
+                input_hash=input_hash,
+                decision=denied_dec,
+                denied_subject=subject,
+            )
+            raise PermissionError(f"GB_NOT_AUTHORIZED:{reason}")
+
         if request_id:
             if request_id in self._consumed_prepared_ids:
-                await self._record_denied(
-                    actor=_receipt_actor(subject),
-                    on_behalf_of=obo,
-                    capability=res.id,
-                    operation="read",
-                    resource_refs=[ResourceRef(id=res.id)],
-                    provenance=prov,
-                    input_hash=base_read_input_hash,
-                    decision=_stale_read_decision(),
-                    denied_subject=subject,
-                )
-                raise PermissionError("GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE")
+                await _deny_read("PREPARED_DECISION_STALE", base_read_input_hash)
             mem_prepared = self._prepared.get(request_id)
             if mem_prepared is not None:
                 bound_prepared_read_id = request_id
@@ -4211,23 +5325,13 @@ class Grantbound:
                     or not hashes_match(mem_prepared.input_hash, expected_read_confirm_hash)
                     or mem_prepared.expires_at <= now_ms
                 ):
-                    await self._record_denied(
-                        actor=_receipt_actor(subject),
-                        on_behalf_of=obo,
-                        capability=res.id,
-                        operation="read",
-                        resource_refs=[ResourceRef(id=res.id)],
-                        provenance=prov,
-                        input_hash=base_read_input_hash,
-                        decision=_stale_read_decision(),
-                        denied_subject=subject,
-                    )
-                    raise PermissionError("GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE")
+                    await _deny_read("PREPARED_DECISION_STALE", base_read_input_hash)
             elif self._persistence is not None:
                 try:
                     persisted = await self._persistence.prepared_action(request_id)
-                except Exception:
-                    persisted = None
+                except Exception as exc:
+                    logger.error("Grantbound persistence prepared_action lookup failed on read(): %s", exc)
+                    await _deny_read("PREPARED_DECISION_STALE", base_read_input_hash)
                 if persisted is not None:
                     bound_prepared_read_id = request_id
                     raw_exp = persisted.get("expiresAt")
@@ -4238,21 +5342,13 @@ class Grantbound:
                         or persisted.get("subjectId") != subject.id
                         or persisted.get("capabilityId") != res.id
                         or not hashes_match(str(persisted.get("inputHash", "")), expected_read_confirm_hash)
+                        or (not math.isfinite(exp_ms) and raw_exp is not None)
                         or exp_ms <= now_ms
                     ):
-                        await self._record_denied(
-                            actor=_receipt_actor(subject),
-                            on_behalf_of=obo,
-                            capability=res.id,
-                            operation="read",
-                            resource_refs=[ResourceRef(id=res.id)],
-                            provenance=prov,
-                            input_hash=base_read_input_hash,
-                            decision=_stale_read_decision(),
-                            denied_subject=subject,
-                        )
-                        raise PermissionError("GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE")
+                        await _deny_read("PREPARED_DECISION_STALE", base_read_input_hash)
         elif conf_obj is not None:
+            if await self._is_confirmation_hash_consumed(conf_obj.input_hash):
+                await _deny_read("PREPARED_DECISION_STALE", base_read_input_hash)
             mapped_id = self._prepared_by_hash.get(conf_obj.input_hash)
             if mapped_id is not None:
                 mem_prepared = self._prepared.get(mapped_id)
@@ -4265,39 +5361,39 @@ class Grantbound:
                     or not hashes_match(mem_prepared.base_input_hash, base_read_input_hash)
                     or mem_prepared.expires_at <= now_ms
                 ):
-                    await self._record_denied(
-                        actor=_receipt_actor(subject),
-                        on_behalf_of=obo,
-                        capability=res.id,
-                        operation="read",
-                        resource_refs=[ResourceRef(id=res.id)],
-                        provenance=prov,
-                        input_hash=base_read_input_hash,
-                        decision=_stale_read_decision(),
-                        denied_subject=subject,
-                    )
-                    raise PermissionError("GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE")
+                    await _deny_read("PREPARED_DECISION_STALE", base_read_input_hash)
                 bound_prepared_read_id = mapped_id
                 expected_read_confirm_hash = mem_prepared.input_hash
-            elif conf_obj.input_hash in self._consumed_prepared_hashes:
-                await self._record_denied(
-                    actor=_receipt_actor(subject),
-                    on_behalf_of=obo,
-                    capability=res.id,
-                    operation="read",
-                    resource_refs=[ResourceRef(id=res.id)],
-                    provenance=prov,
-                    input_hash=base_read_input_hash,
-                    decision=_stale_read_decision(),
-                    denied_subject=subject,
-                )
-                raise PermissionError("GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE")
+            elif self._persistence is not None and hasattr(self._persistence, "prepared_action_by_input_hash"):
+                try:
+                    persisted_by_hash = await self._persistence.prepared_action_by_input_hash(conf_obj.input_hash)
+                except Exception as exc:
+                    logger.error("Grantbound persistence prepared_action_by_input_hash failed on read(): %s", exc)
+                    await _deny_read("PREPARED_DECISION_STALE", base_read_input_hash)
+                if persisted_by_hash is not None:
+                    raw_exp = persisted_by_hash.get("expiresAt")
+                    exp_ms = parse_timestamp_ms(raw_exp) if raw_exp is not None else math.inf
+                    if (
+                        bool(persisted_by_hash.get("consumedAt"))
+                        or persisted_by_hash.get("policyVersion") != self.policy.version()
+                        or (not math.isfinite(exp_ms) and raw_exp is not None)
+                        or exp_ms <= now_ms
+                    ):
+                        await _deny_read("PREPARED_DECISION_STALE", base_read_input_hash)
+                    p_req_id = str(persisted_by_hash["requestId"])
+                    p_hash = str(persisted_by_hash.get("inputHash", ""))
+                    req_bound = canonical_confirmation_hash({**base_read_binding, "requestId": p_req_id}, self._confirmation_key)
+                    if (
+                        persisted_by_hash.get("subjectId") != subject.id
+                        or persisted_by_hash.get("capabilityId") != res.id
+                        or (not hashes_match(p_hash, req_bound) and not hashes_match(p_hash, base_read_input_hash))
+                    ):
+                        await _deny_read("CONFIRMATION_REQUIRED", base_read_input_hash)
+                    bound_prepared_read_id = p_req_id
+                    expected_read_confirm_hash = p_hash
 
-        requires_read_conf = any(
-            ob.get("type") in ("preview_changes", "human_review")
-            or (ob.get("type") == "require_confirmation" and ob.get("mode") != "none")
-            for ob in decision.obligations
-        )
+        quota_subjects = self._quota_subjects_for(subject.id, used_grant)
+        requires_read_conf = self._obligations_require_confirmation(decision.obligations)
         if requires_read_conf:
             is_hr = any(
                 ob.get("type") == "human_review" or (ob.get("type") == "require_confirmation" and ob.get("mode") == "human_review")
@@ -4325,95 +5421,73 @@ class Grantbound:
                 capability=res.id,
                 operation="read",
                 input=read_input,
-                scope=scope,
+                scope=snapped_scope,
                 purpose=eff_purpose,
                 confirmation=conf_obj,
                 context=eval_ctx,
             )
             if not await self._verify_confirmation(conf_obj, expected_read_confirm_hash, synthetic_exec_req, synthetic_cap, decision):
-                denied_dec = Decision(
-                    request_id=decision.request_id,
-                    effect="deny",
-                    reason_code="CONFIRMATION_REQUIRED",
-                    matched_policies=list(decision.matched_policies),
-                    obligations=copy.deepcopy(decision.obligations),
-                    policy_version=decision.policy_version,
-                    expires_at=decision.expires_at,
-                )
-                await self._record_denied(
-                    actor=_receipt_actor(subject),
-                    on_behalf_of=obo,
-                    capability=res.id,
-                    operation="read",
-                    resource_refs=[ResourceRef(id=res.id)],
-                    provenance=prov,
-                    input_hash=expected_read_confirm_hash,
-                    decision=denied_dec,
-                    denied_subject=subject,
-                )
-                raise PermissionError("GB_NOT_AUTHORIZED:CONFIRMATION_REQUIRED")
-            # Enforce single-use confirmation on read()
+                await _deny_read("CONFIRMATION_REQUIRED", expected_read_confirm_hash)
+            # Pre-check quotas before consuming single-use confirmation
+            pre_ok, pre_reason, _, _ = self._evaluate_quotas(quota_subjects, res.id, decision.obligations, eval_ctx)
+            if not pre_ok:
+                await _deny_read(pre_reason or "RATE_LIMIT_EXCEEDED", expected_read_confirm_hash)
+            # Enforce single-use confirmation on read() (prepared or unprepared, including unprepared with request_id)
             if bound_prepared_read_id is not None:
                 if bound_prepared_read_id in self._consumed_prepared_ids:
-                    raise PermissionError("GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE")
+                    await _deny_read("PREPARED_DECISION_STALE", expected_read_confirm_hash)
                 self._prepared.pop(bound_prepared_read_id, None)
                 if self._prepared_by_hash.get(expected_read_confirm_hash) == bound_prepared_read_id:
                     del self._prepared_by_hash[expected_read_confirm_hash]
                 _add_bounded(self._consumed_prepared_ids, bound_prepared_read_id, MAX_CONSUMED_PREPARED)
-                _add_bounded(self._consumed_prepared_hashes, expected_read_confirm_hash, MAX_CONSUMED_PREPARED)
+                await self._mark_confirmation_hash_consumed(expected_read_confirm_hash)
                 if self._persistence is not None and hasattr(self._persistence, "consume_prepared_action"):
-                    consumed = await self._persistence.consume_prepared_action(bound_prepared_read_id)
-                    if consumed is False:
-                        raise PermissionError("GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE")
+                    try:
+                        consumed = await self._persistence.consume_prepared_action(bound_prepared_read_id)
+                        if consumed is False:
+                            await _deny_read("PREPARED_DECISION_STALE", expected_read_confirm_hash)
+                    except PermissionError:
+                        raise
+                    except Exception as exc:
+                        logger.error("Grantbound persistence consume_prepared_action failed on read(): %s", exc)
+                        await _deny_read("PREPARED_DECISION_STALE", expected_read_confirm_hash)
             elif conf_obj is not None:
-                _add_bounded(self._consumed_prepared_hashes, conf_obj.input_hash, MAX_CONSUMED_PREPARED)
+                if await self._is_confirmation_hash_consumed(conf_obj.input_hash):
+                    await _deny_read("PREPARED_DECISION_STALE", expected_read_confirm_hash)
+                ok = await self._mark_confirmation_hash_consumed(conf_obj.input_hash)
+                if not ok:
+                    await _deny_read("PREPARED_DECISION_STALE", expected_read_confirm_hash)
 
-        ok_quota, quota_reason, pending_rl, pending_b = self._evaluate_quotas(subject.id, res.id, decision.obligations, eval_ctx)
+        # Synchronously evaluate AND commit quotas AFTER all awaits
+        ok_quota, quota_reason, pending_rl, pending_b = self._evaluate_quotas(
+            quota_subjects, res.id, decision.obligations, eval_ctx
+        )
         if not ok_quota:
-            denied_dec = Decision(
-                request_id=decision.request_id,
-                effect="deny",
-                reason_code=quota_reason or "RATE_LIMIT_EXCEEDED",
-                matched_policies=list(decision.matched_policies),
-                obligations=copy.deepcopy(decision.obligations),
-                policy_version=decision.policy_version,
-                expires_at=decision.expires_at,
-            )
-            await self._record_denied(
-                actor=_receipt_actor(subject),
-                on_behalf_of=obo,
-                capability=res.id,
-                operation="read",
-                resource_refs=[ResourceRef(id=res.id)],
-                provenance=prov,
-                input_hash=expected_read_confirm_hash,
-                decision=denied_dec,
-                denied_subject=subject,
-            )
-            raise PermissionError(f"GB_NOT_AUTHORIZED:{quota_reason}")
+            await _deny_read(quota_reason or "RATE_LIMIT_EXCEEDED", expected_read_confirm_hash)
         self._commit_quotas(pending_rl, pending_b)
 
         raw = await maybe_await(
             res.read(
                 {
                     "subject": subject,
-                    "query": query,
-                    "fields": fields,
-                    "scope": scope,
+                    "query": snapped_query,
+                    "fields": snapped_fields,
+                    "scope": snapped_scope,
                     "context": eval_ctx,
                 }
             )
         )
         redact_fields = [p for ob in decision.obligations if ob.get("type") == "redact" for p in ob.get("fields", [])]
         items = [redact_value(item, redact_fields) for item in raw]
-        prov_tags = list(dict.fromkeys([*(res.provenance_tags or []), *(["restricted_data"] if res.sensitivity == "restricted" else [])]))
+        prov_tags = _merge_provenance(res.provenance_tags, ["restricted_data"] if res.sensitivity == "restricted" else None)
+        receipt_prov = _merge_provenance(caller_prov, prov_tags)
         receipt = await self._record(
             status="succeeded",
             actor=_receipt_actor(subject),
             on_behalf_of=obo,
             delegation_chain=self._delegation_chain_for(used_grant) if used_grant is not None else None,
             approved_by=conf_obj.confirmed_by if conf_obj is not None else None,
-            provenance=prov_tags if prov_tags else prov,
+            provenance=receipt_prov if receipt_prov else None,
             capability=res.id,
             operation="read",
             resource_refs=[ResourceRef(id=res.id)],
@@ -4435,7 +5509,9 @@ class Grantbound:
         cap = self._capabilities.get(capability)
         if cap is None:
             raise KeyError("GB_CAPABILITY_NOT_FOUND")
-        errors = validate_schema(input, cap.input_schema)
+        snapped_input = _snapshot_plain_data(input)
+        snapped_scope = _snapshot_plain_data(scope) if scope is not None else None
+        errors = validate_schema(snapped_input, cap.input_schema)
         if errors:
             raise ValueError(f"GB_INVALID_INPUT:{';'.join(errors)}")
         ctx = dict(context or {})
@@ -4446,14 +5522,14 @@ class Grantbound:
             subject=subject,
             operation=op,
             resource=ref,
-            scope=scope,
-            proposed_input=input,
+            scope=snapped_scope,
+            proposed_input=snapped_input,
             purpose=eff_purpose,
             context=ctx,
         )
         decision = await self.authorize(auth_req)
         if decision.effect != "allow" and decision.reason_code == "NO_MATCHING_ALLOW" and subject.authenticated:
-            for grant in self._active_delegations_for(subject.id, cap.id, op, eff_purpose, scope):
+            for grant in self._active_delegations_for(subject.id, cap.id, op, eff_purpose, snapped_scope):
                 delegated_dec = self._resolve_delegated_decision_sync(grant, auth_req, decision)
                 if delegated_dec is not None:
                     decision = delegated_dec
@@ -4464,12 +5540,12 @@ class Grantbound:
         base_binding: dict[str, Any] = {
             "capability": cap.id,
             "operation": op,
-            "input": input,
+            "input": snapped_input,
             "policyVersion": decision.policy_version,
             "subjectId": subject.id,
         }
-        if scope is not None:
-            base_binding["scope"] = scope
+        if snapped_scope is not None:
+            base_binding["scope"] = snapped_scope
         if eff_purpose is not None:
             base_binding["purpose"] = eff_purpose
         base_input_hash = canonical_confirmation_hash(base_binding, self._confirmation_key)
@@ -4488,7 +5564,7 @@ class Grantbound:
                     "subjectId": subject.id,
                     "capabilityId": cap.id,
                     "inputHash": input_hash,
-                    "input": input,
+                    "input": snapped_input,
                     "decision": decision.to_dict(),
                     "policyVersion": decision.policy_version,
                     "expiresAt": to_iso_ms(epoch_ms_to_dt(expires_at)),
@@ -4516,8 +5592,8 @@ class Grantbound:
             capability=cap.id,
             operation=op,
             resource=ref,
-            input=input,
-            scope=scope,
+            input=snapped_input,
+            scope=snapped_scope,
             purpose=eff_purpose,
             context=ctx,
         )
@@ -4526,7 +5602,7 @@ class Grantbound:
             input_hash=input_hash,
             preview=PreparedPreview(
                 capability=cap.id,
-                input=input,
+                input=snapped_input,
                 side_effects=list(cap.side_effects),
                 risk=cap.risk,
                 ui_hints=cap.ui_hints,
@@ -4575,7 +5651,10 @@ class Grantbound:
                 )
             return False
 
+        # Unconditionally require authenticated approver before invoking approver_policy (H-10)
         if confirmation.confirmed_by == request.subject.id:
+            if not request.subject.authenticated:
+                return False
             return bool(
                 await maybe_await(
                     self._approver_policy(
@@ -4584,7 +5663,7 @@ class Grantbound:
                 )
             )
         approver = confirmation.approver_subject
-        if approver is not None and approver.id == confirmation.confirmed_by:
+        if approver is not None and approver.id == confirmation.confirmed_by and approver.authenticated:
             return bool(
                 await maybe_await(
                     self._approver_policy(
@@ -4635,6 +5714,13 @@ class Grantbound:
             if raw_res is not None
             else None
         )
+        parsed_del: Any
+        if raw_del is None:
+            parsed_del = None
+        elif _is_well_formed_delegation(raw_del):
+            parsed_del = DelegationGrant.from_dict(raw_del)
+        else:
+            parsed_del = raw_del  # preserve malformed delegation so execute_with_result records INVALID_DELEGATION cleanly
         return ExecutionRequest(
             request_id=base.get("request_id", base.get("requestId")),
             subject=Subject.from_dict(base["subject"]),
@@ -4648,7 +5734,7 @@ class Grantbound:
             action_token=base.get("action_token", base.get("actionToken")),
             confirmation=Confirmation.from_dict(raw_conf) if raw_conf is not None else None,
             idempotency_key=base.get("idempotency_key", base.get("idempotencyKey")),
-            delegation=DelegationGrant.from_dict(raw_del) if raw_del is not None else None,
+            delegation=parsed_del,
             signal=base.get("signal"),
             on_progress=base.get("on_progress", base.get("onProgress")),
             on_behalf_of=ActorRef.from_dict(raw_obo) if raw_obo is not None else None,
@@ -4667,46 +5753,90 @@ class Grantbound:
             raw_ctx_obo = req.context.get("onBehalfOf", req.context.get("on_behalf_of"))
             if raw_ctx_obo is not None:
                 obo = ActorRef.from_dict(raw_ctx_obo)
-        provenance = req.context.get("provenance")
         purpose = req.purpose if req.purpose is not None else req.context.get("purpose")
+        capability_provenance = (
+            _merge_provenance(cap.provenance_tags, ["restricted_data"] if cap.sensitivity == "restricted" else None)
+            if cap is not None
+            else []
+        )
+
+        # Deep-snapshot caller input & scope ONCE at boundary entry to defeat getter/custom-Mapping TOCTOU mutations
+        try:
+            snapped_input = _snapshot_plain_data(req.input)
+            snapped_scope: Scope | None = _snapshot_plain_data(req.scope) if req.scope is not None else None
+        except Exception:
+            initial_prov = _merge_provenance(req.context.get("provenance"), capability_provenance)
+            return ExecuteWithResult(
+                receipt=await self._record_denied(
+                    actor=actor,
+                    on_behalf_of=obo,
+                    provenance=initial_prov or None,
+                    capability=req.capability,
+                    operation=cap.operation if cap is not None else (req.operation or "execute"),
+                    decision=self._denial(req, "INVALID_INPUT"),
+                    denied_subject=req.subject,
+                ),
+                provenance_tags=initial_prov,
+            )
+
+        snapped_req = ExecutionRequest(
+            request_id=req.request_id,
+            subject=req.subject,
+            capability=req.capability,
+            operation=req.operation,
+            input=snapped_input,
+            scope=snapped_scope,
+            purpose=req.purpose,
+            idempotency_key=req.idempotency_key,
+            confirmation=req.confirmation,
+            action_token=req.action_token,
+            on_behalf_of=req.on_behalf_of,
+            delegation=req.delegation,
+            context=req.context,
+            signal=req.signal,
+            on_progress=req.on_progress,
+        )
 
         base_binding: dict[str, Any] = {
             "capability": cap.id if cap is not None else req.capability,
             "operation": cap.operation if cap is not None else (req.operation or "execute"),
-            "input": req.input,
+            "input": snapped_input,
             "policyVersion": self.policy.version(),
             "subjectId": req.subject.id,
         }
-        if req.scope is not None:
-            base_binding["scope"] = req.scope
+        if snapped_scope is not None:
+            base_binding["scope"] = snapped_scope
         if purpose is not None:
             base_binding["purpose"] = purpose
 
         try:
             base_input_hash = canonical_confirmation_hash(base_binding, self._confirmation_key)
         except Exception:
+            initial_prov = _merge_provenance(req.context.get("provenance"), capability_provenance)
             return ExecuteWithResult(
                 receipt=await self._record_denied(
                     actor=actor,
                     on_behalf_of=obo,
-                    provenance=provenance,
+                    provenance=initial_prov or None,
                     capability=req.capability,
                     operation=cap.operation if cap is not None else (req.operation or "execute"),
-                    decision=self._denial(req, "INVALID_INPUT"),
+                    decision=self._denial(snapped_req, "INVALID_INPUT"),
                     denied_subject=req.subject,
-                )
+                ),
+                provenance_tags=initial_prov,
             )
         expected_confirm_hash = base_input_hash
 
         if cap is None:
+            initial_prov = _merge_provenance(req.context.get("provenance"))
             dec = await self.authorize(
                 AuthorizationRequest(
                     request_id=req.request_id,
                     subject=req.subject,
                     operation=req.operation or "execute",
                     resource=ResourceRef(id=req.capability),
-                    scope=req.scope,
-                    proposed_input=req.input,
+                    scope=snapped_scope,
+                    proposed_input=snapped_input,
                     purpose=purpose,
                     context=req.context,
                 )
@@ -4715,32 +5845,39 @@ class Grantbound:
                 receipt=await self._record_denied(
                     actor=actor,
                     on_behalf_of=obo,
-                    provenance=provenance,
+                    provenance=initial_prov or None,
                     capability=req.capability,
                     operation=req.operation or "execute",
                     input_hash=base_input_hash,
                     decision=dec,
                     denied_subject=req.subject,
-                )
+                ),
+                provenance_tags=initial_prov,
             )
 
         operation = cap.operation
-        refs = _resource_refs_for(operation, cap.id, req.input)
+        refs = _resource_refs_for(operation, cap.id, snapped_input)
+        eval_ctx: RequestContext = dict(req.context)
+        receipt_provenance = _merge_provenance(eval_ctx.get("provenance"), capability_provenance)
+
+        def _prov_opt() -> list[str] | None:
+            return receipt_provenance if receipt_provenance else None
 
         if operation == "move":
-            if not isinstance(req.input, Mapping) or not isinstance(req.input.get("id"), str) or not isinstance(req.input.get("toType"), str):
+            if not isinstance(snapped_input, Mapping) or not isinstance(snapped_input.get("id"), str) or not isinstance(snapped_input.get("toType"), str):
                 return ExecuteWithResult(
                     receipt=await self._record_denied(
                         actor=actor,
                         on_behalf_of=obo,
-                        provenance=provenance,
+                        provenance=_prov_opt(),
                         capability=cap.id,
                         operation=operation,
                         resource_refs=refs,
                         input_hash=base_input_hash,
-                        decision=self._denial(req, "INVALID_INPUT"),
+                        decision=self._denial(snapped_req, "INVALID_INPUT"),
                         denied_subject=req.subject,
-                    )
+                    ),
+                    provenance_tags=receipt_provenance,
                 )
 
         if cap.idempotency == "required" and not req.idempotency_key:
@@ -4748,14 +5885,15 @@ class Grantbound:
                 receipt=await self._record_denied(
                     actor=actor,
                     on_behalf_of=obo,
-                    provenance=provenance,
+                    provenance=_prov_opt(),
                     capability=cap.id,
                     operation=operation,
                     resource_refs=refs,
                     input_hash=base_input_hash,
-                    decision=self._denial(req, "IDEMPOTENCY_KEY_REQUIRED"),
+                    decision=self._denial(snapped_req, "IDEMPOTENCY_KEY_REQUIRED"),
                     denied_subject=req.subject,
-                )
+                ),
+                provenance_tags=receipt_provenance,
             )
 
         # Synchronously validate and reserve single-use actionToken to eliminate async TOCTOU races
@@ -4765,14 +5903,15 @@ class Grantbound:
                 receipt=await self._record_denied(
                     actor=actor,
                     on_behalf_of=obo,
-                    provenance=provenance,
+                    provenance=_prov_opt(),
                     capability=cap.id,
                     operation=operation,
                     resource_refs=refs,
                     input_hash=base_input_hash,
-                    decision=self._denial(req, "INVALID_ACTION_TOKEN"),
+                    decision=self._denial(snapped_req, "INVALID_ACTION_TOKEN"),
                     denied_subject=req.subject,
-                )
+                ),
+                provenance_tags=receipt_provenance,
             )
         if req.action_token:
             if req.action_token in self._in_flight_action_tokens:
@@ -4780,14 +5919,15 @@ class Grantbound:
                     receipt=await self._record_denied(
                         actor=actor,
                         on_behalf_of=obo,
-                        provenance=provenance,
+                        provenance=_prov_opt(),
                         capability=cap.id,
                         operation=operation,
                         resource_refs=refs,
                         input_hash=base_input_hash,
-                        decision=self._denial(req, "INVALID_ACTION_TOKEN"),
+                        decision=self._denial(snapped_req, "INVALID_ACTION_TOKEN"),
                         denied_subject=req.subject,
-                    )
+                    ),
+                    provenance_tags=receipt_provenance,
                 )
             token = self._action_tokens.get(req.action_token)
             if (
@@ -4802,14 +5942,15 @@ class Grantbound:
                     receipt=await self._record_denied(
                         actor=actor,
                         on_behalf_of=obo,
-                        provenance=provenance,
+                        provenance=_prov_opt(),
                         capability=cap.id,
                         operation=operation,
                         resource_refs=refs,
                         input_hash=base_input_hash,
-                        decision=self._denial(req, "INVALID_ACTION_TOKEN"),
+                        decision=self._denial(snapped_req, "INVALID_ACTION_TOKEN"),
                         denied_subject=req.subject,
-                    )
+                    ),
+                    provenance_tags=receipt_provenance,
                 )
             self._in_flight_action_tokens.add(req.action_token)
             reserved_action_token = req.action_token
@@ -4828,35 +5969,61 @@ class Grantbound:
                 reserved_action_token = None
 
         try:
-            if req.delegation is not None and not self._valid_delegation(req.delegation, req, cap):
-                return ExecuteWithResult(
-                    receipt=await self._record_denied(
-                        actor=actor,
-                        on_behalf_of=obo,
-                        provenance=provenance,
-                        capability=cap.id,
-                        operation=operation,
-                        resource_refs=refs,
-                        input_hash=base_input_hash,
-                        decision=self._denial(req, "INVALID_DELEGATION"),
-                        denied_subject=req.subject,
+            explicit_delegation = req.delegation
+            stored_explicit_grant: DelegationGrant | None = None
+            if explicit_delegation is not None:
+                if not _is_well_formed_delegation(explicit_delegation) or not self._valid_delegation(explicit_delegation, snapped_req, cap):
+                    return ExecuteWithResult(
+                        receipt=await self._record_denied(
+                            actor=actor,
+                            on_behalf_of=obo,
+                            provenance=_prov_opt(),
+                            capability=cap.id,
+                            operation=operation,
+                            resource_refs=refs,
+                            input_hash=base_input_hash,
+                            decision=self._denial(snapped_req, "INVALID_DELEGATION"),
+                            denied_subject=req.subject,
+                        ),
+                        provenance_tags=receipt_provenance,
                     )
-                )
+                stored_explicit_grant = self._delegations.get(explicit_delegation.id)
+                if stored_explicit_grant is None:
+                    return ExecuteWithResult(
+                        receipt=await self._record_denied(
+                            actor=actor,
+                            on_behalf_of=obo,
+                            provenance=_prov_opt(),
+                            capability=cap.id,
+                            operation=operation,
+                            resource_refs=refs,
+                            input_hash=base_input_hash,
+                            decision=self._denial(snapped_req, "INVALID_DELEGATION"),
+                            denied_subject=req.subject,
+                        ),
+                        provenance_tags=receipt_provenance,
+                    )
+                # Merge delegation chain provenance into eval_ctx BEFORE authorization so Priority-50 guardrails observe it
+                merged_prov = _merge_provenance(eval_ctx.get("provenance"), self._delegation_chain_provenance(stored_explicit_grant))
+                if merged_prov:
+                    eval_ctx = {**eval_ctx, "provenance": merged_prov}
+                    receipt_provenance = _merge_provenance(eval_ctx.get("provenance"), capability_provenance)
 
-            errors = validate_schema(req.input, cap.input_schema)
+            errors = validate_schema(snapped_input, cap.input_schema)
             if errors:
                 return ExecuteWithResult(
                     receipt=await self._record_denied(
                         actor=actor,
                         on_behalf_of=obo,
-                        provenance=provenance,
+                        provenance=_prov_opt(),
                         capability=cap.id,
                         operation=operation,
                         resource_refs=refs,
                         input_hash=base_input_hash,
-                        decision=self._denial(req, "INVALID_INPUT"),
+                        decision=self._denial(snapped_req, "INVALID_INPUT"),
                         denied_subject=req.subject,
-                    )
+                    ),
+                    provenance_tags=receipt_provenance,
                 )
 
             auth_req = AuthorizationRequest(
@@ -4864,28 +6031,46 @@ class Grantbound:
                 subject=req.subject,
                 operation=operation,
                 resource=ResourceRef(id=cap.id, version=cap.version),
-                scope=req.scope,
-                proposed_input=req.input,
+                scope=snapped_scope,
+                proposed_input=snapped_input,
                 purpose=purpose,
-                context=req.context,
+                context=eval_ctx,
             )
             decision = await self.authorize(auth_req)
-            used_grant = self._delegations.get(req.delegation.id) if req.delegation is not None else None
-            if decision.effect != "allow" and decision.reason_code == "NO_MATCHING_ALLOW" and req.subject.authenticated:
-                candidates: list[DelegationGrant] = []
-                if req.delegation is not None:
-                    if self._valid_delegation(req.delegation, req, cap):
-                        stored = self._delegations.get(req.delegation.id)
-                        if stored is not None:
-                            candidates.append(stored)
-                else:
-                    candidates.extend(self._active_delegations_for(req.subject.id, cap.id, operation, purpose, req.scope))
-                used_grant = None
+            used_grant: DelegationGrant | None = None
+            if stored_explicit_grant is not None:
+                # Explicit delegation MUST NEVER silently drop inherited obligations or skip ancestor explicit denies
+                if decision.effect == "allow" or (decision.reason_code == "NO_MATCHING_ALLOW" and req.subject.authenticated):
+                    delegated_dec = self._resolve_delegated_decision_sync(stored_explicit_grant, auth_req, decision)
+                    if delegated_dec is None:
+                        if decision.effect == "allow":
+                            decision = Decision(
+                                request_id=decision.request_id,
+                                effect="deny",
+                                reason_code="DELEGATION_DENIED",
+                                matched_policies=list(decision.matched_policies),
+                                obligations=copy.deepcopy(decision.obligations),
+                                policy_version=decision.policy_version,
+                                expires_at=decision.expires_at,
+                            )
+                    else:
+                        used_grant = stored_explicit_grant
+                        decision = (
+                            self._merge_direct_and_delegated_decision(decision, delegated_dec)
+                            if decision.effect == "allow"
+                            else delegated_dec
+                        )
+            elif decision.effect != "allow" and decision.reason_code == "NO_MATCHING_ALLOW" and req.subject.authenticated:
+                candidates = self._active_delegations_for(req.subject.id, cap.id, operation, purpose, snapped_scope)
                 for candidate in candidates:
                     delegated_dec = self._resolve_delegated_decision_sync(candidate, auth_req, decision)
                     if delegated_dec is not None:
                         used_grant = candidate
                         decision = delegated_dec
+                        merged_prov = _merge_provenance(eval_ctx.get("provenance"), self._delegation_chain_provenance(candidate))
+                        if merged_prov:
+                            eval_ctx = {**eval_ctx, "provenance": merged_prov}
+                            receipt_provenance = _merge_provenance(eval_ctx.get("provenance"), capability_provenance)
                         break
 
             if decision.effect != "allow":
@@ -4901,27 +6086,29 @@ class Grantbound:
                             receipt=await self._record_denied(
                                 actor=actor,
                                 on_behalf_of=obo,
-                                provenance=provenance,
+                                provenance=_prov_opt(),
                                 capability=cap.id,
                                 operation=operation,
                                 resource_refs=refs,
                                 input_hash=base_input_hash,
-                                decision=self._denial(req, "PREPARED_DECISION_STALE"),
+                                decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
                                 denied_subject=req.subject,
-                            )
+                            ),
+                            provenance_tags=receipt_provenance,
                         )
                 return ExecuteWithResult(
                     receipt=await self._record_denied(
                         actor=actor,
                         on_behalf_of=obo,
-                        provenance=provenance,
+                        provenance=_prov_opt(),
                         capability=cap.id,
                         operation=operation,
                         resource_refs=refs,
                         input_hash=base_input_hash,
                         decision=decision,
                         denied_subject=req.subject,
-                    )
+                    ),
+                    provenance_tags=receipt_provenance,
                 )
 
             # Check idempotency cache BEFORE prepared-consumption rejection so prepared+idempotent retries succeed cleanly
@@ -4934,7 +6121,7 @@ class Grantbound:
                             receipt=await self._record_denied(
                                 actor=actor,
                                 on_behalf_of=obo,
-                                provenance=provenance,
+                                provenance=_prov_opt(),
                                 capability=cap.id,
                                 operation=operation,
                                 resource_refs=refs,
@@ -4949,7 +6136,8 @@ class Grantbound:
                                     expires_at=decision.expires_at,
                                 ),
                                 denied_subject=req.subject,
-                            )
+                            ),
+                            provenance_tags=receipt_provenance,
                         )
                     req_bound_hash = (
                         canonical_confirmation_hash({**base_binding, "requestId": req.request_id}, self._confirmation_key)
@@ -4962,13 +6150,13 @@ class Grantbound:
                         else base_input_hash
                     )
                     if self.requires_confirmation(cap, decision) and not await self._verify_confirmation(
-                        req.confirmation, retry_hash, req, cap, decision
+                        req.confirmation, retry_hash, snapped_req, cap, decision
                     ):
                         return ExecuteWithResult(
                             receipt=await self._record_denied(
                                 actor=actor,
                                 on_behalf_of=obo,
-                                provenance=provenance,
+                                provenance=_prov_opt(),
                                 capability=cap.id,
                                 operation=operation,
                                 resource_refs=refs,
@@ -4983,10 +6171,11 @@ class Grantbound:
                                     expires_at=decision.expires_at,
                                 ),
                                 denied_subject=req.subject,
-                            )
+                            ),
+                            provenance_tags=receipt_provenance,
                         )
                     _consume_action_token()
-                    return ExecuteWithResult(receipt=prior.receipt, result=prior.result)
+                    return ExecuteWithResult(receipt=prior.receipt, result=prior.result, provenance_tags=list(prior.provenance_tags))
                 in_flight = self._in_flight_idempotency.get(idemp_key)
                 if in_flight is not None:
                     if not hashes_match(in_flight.input_hash, base_input_hash):
@@ -4994,7 +6183,7 @@ class Grantbound:
                             receipt=await self._record_denied(
                                 actor=actor,
                                 on_behalf_of=obo,
-                                provenance=provenance,
+                                provenance=_prov_opt(),
                                 capability=cap.id,
                                 operation=operation,
                                 resource_refs=refs,
@@ -5009,7 +6198,43 @@ class Grantbound:
                                     expires_at=decision.expires_at,
                                 ),
                                 denied_subject=req.subject,
-                            )
+                            ),
+                            provenance_tags=receipt_provenance,
+                        )
+                    req_bound_hash = (
+                        canonical_confirmation_hash({**base_binding, "requestId": req.request_id}, self._confirmation_key)
+                        if req.request_id
+                        else base_input_hash
+                    )
+                    retry_hash = (
+                        req_bound_hash
+                        if (req.confirmation is not None and hashes_match(req.confirmation.input_hash, req_bound_hash))
+                        else base_input_hash
+                    )
+                    if self.requires_confirmation(cap, decision) and not await self._verify_confirmation(
+                        req.confirmation, retry_hash, snapped_req, cap, decision
+                    ):
+                        return ExecuteWithResult(
+                            receipt=await self._record_denied(
+                                actor=actor,
+                                on_behalf_of=obo,
+                                provenance=_prov_opt(),
+                                capability=cap.id,
+                                operation=operation,
+                                resource_refs=refs,
+                                input_hash=retry_hash,
+                                decision=Decision(
+                                    request_id=decision.request_id,
+                                    effect="deny",
+                                    reason_code="CONFIRMATION_REQUIRED",
+                                    matched_policies=list(decision.matched_policies),
+                                    obligations=copy.deepcopy(decision.obligations),
+                                    policy_version=decision.policy_version,
+                                    expires_at=decision.expires_at,
+                                ),
+                                denied_subject=req.subject,
+                            ),
+                            provenance_tags=receipt_provenance,
                         )
                     _consume_action_token()
                     return await in_flight.task
@@ -5024,14 +6249,15 @@ class Grantbound:
                         receipt=await self._record_denied(
                             actor=actor,
                             on_behalf_of=obo,
-                            provenance=provenance,
+                            provenance=_prov_opt(),
                             capability=cap.id,
                             operation=operation,
                             resource_refs=refs,
                             input_hash=base_input_hash,
-                            decision=self._denial(req, "PREPARED_DECISION_STALE"),
+                            decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
                             denied_subject=req.subject,
-                        )
+                        ),
+                        provenance_tags=receipt_provenance,
                     )
                 req_bound_hash = canonical_confirmation_hash({**base_binding, "requestId": req.request_id}, self._confirmation_key)
                 mem_prepared = self._prepared.get(req.request_id)
@@ -5050,14 +6276,15 @@ class Grantbound:
                             receipt=await self._record_denied(
                                 actor=actor,
                                 on_behalf_of=obo,
-                                provenance=provenance,
+                                provenance=_prov_opt(),
                                 capability=cap.id,
                                 operation=operation,
                                 resource_refs=refs,
                                 input_hash=req_bound_hash,
-                                decision=self._denial(req, "PREPARED_DECISION_STALE"),
+                                decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
                                 denied_subject=req.subject,
-                            )
+                            ),
+                            provenance_tags=receipt_provenance,
                         )
                 elif self._persistence is not None:
                     try:
@@ -5068,14 +6295,15 @@ class Grantbound:
                             receipt=await self._record_denied(
                                 actor=actor,
                                 on_behalf_of=obo,
-                                provenance=provenance,
+                                provenance=_prov_opt(),
                                 capability=cap.id,
                                 operation=operation,
                                 resource_refs=refs,
                                 input_hash=req_bound_hash,
-                                decision=self._denial(req, "PREPARED_DECISION_STALE"),
+                                decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
                                 denied_subject=req.subject,
-                            )
+                            ),
+                            provenance_tags=receipt_provenance,
                         )
                     if persisted_prepared is not None:
                         has_prepared_binding = True
@@ -5098,30 +6326,32 @@ class Grantbound:
                                 receipt=await self._record_denied(
                                     actor=actor,
                                     on_behalf_of=obo,
-                                    provenance=provenance,
+                                    provenance=_prov_opt(),
                                     capability=cap.id,
                                     operation=operation,
                                     resource_refs=refs,
                                     input_hash=req_bound_hash,
-                                    decision=self._denial(req, "PREPARED_DECISION_STALE"),
+                                    decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
                                     denied_subject=req.subject,
-                                )
+                                ),
+                                provenance_tags=receipt_provenance,
                             )
             elif req.confirmation is not None:
                 supplied_hash = req.confirmation.input_hash
-                if supplied_hash in self._consumed_prepared_hashes:
+                if await self._is_confirmation_hash_consumed(supplied_hash):
                     return ExecuteWithResult(
                         receipt=await self._record_denied(
                             actor=actor,
                             on_behalf_of=obo,
-                            provenance=provenance,
+                            provenance=_prov_opt(),
                             capability=cap.id,
                             operation=operation,
                             resource_refs=refs,
                             input_hash=supplied_hash,
-                            decision=self._denial(req, "PREPARED_DECISION_STALE"),
+                            decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
                             denied_subject=req.subject,
-                        )
+                        ),
+                        provenance_tags=receipt_provenance,
                     )
                 mapped_id = self._prepared_by_hash.get(supplied_hash)
                 if mapped_id is not None:
@@ -5149,14 +6379,15 @@ class Grantbound:
                             receipt=await self._record_denied(
                                 actor=actor,
                                 on_behalf_of=obo,
-                                provenance=provenance,
+                                provenance=_prov_opt(),
                                 capability=cap.id,
                                 operation=operation,
                                 resource_refs=refs,
                                 input_hash=base_input_hash,
-                                decision=self._denial(req, reason),
+                                decision=self._denial(snapped_req, reason),
                                 denied_subject=req.subject,
-                            )
+                            ),
+                            provenance_tags=receipt_provenance,
                         )
                     has_prepared_binding = True
                     bound_prepared_request_id = mapped_id
@@ -5164,28 +6395,44 @@ class Grantbound:
                 elif self._persistence is not None and hasattr(self._persistence, "prepared_action_by_input_hash"):
                     try:
                         persisted_by_hash = await self._persistence.prepared_action_by_input_hash(supplied_hash)
-                    except Exception:
-                        persisted_by_hash = None
+                    except Exception as exc:
+                        logger.error("Grantbound persistence prepared_action_by_input_hash failed: %s", exc)
+                        return ExecuteWithResult(
+                            receipt=await self._record_denied(
+                                actor=actor,
+                                on_behalf_of=obo,
+                                provenance=_prov_opt(),
+                                capability=cap.id,
+                                operation=operation,
+                                resource_refs=refs,
+                                input_hash=base_input_hash,
+                                decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
+                                denied_subject=req.subject,
+                            ),
+                            provenance_tags=receipt_provenance,
+                        )
                     if persisted_by_hash is not None:
                         raw_exp = persisted_by_hash.get("expiresAt")
                         exp_ms = parse_timestamp_ms(raw_exp) if raw_exp is not None else math.inf
                         if (
                             bool(persisted_by_hash.get("consumedAt"))
                             or persisted_by_hash.get("policyVersion") != self.policy.version()
+                            or (not math.isfinite(exp_ms) and raw_exp is not None)
                             or exp_ms <= now_ms
                         ):
                             return ExecuteWithResult(
                                 receipt=await self._record_denied(
                                     actor=actor,
                                     on_behalf_of=obo,
-                                    provenance=provenance,
+                                    provenance=_prov_opt(),
                                     capability=cap.id,
                                     operation=operation,
                                     resource_refs=refs,
                                     input_hash=base_input_hash,
-                                    decision=self._denial(req, "PREPARED_DECISION_STALE"),
+                                    decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
                                     denied_subject=req.subject,
-                                )
+                                ),
+                                provenance_tags=receipt_provenance,
                             )
                         p_req_id = str(persisted_by_hash["requestId"])
                         p_hash = str(persisted_by_hash.get("inputHash", ""))
@@ -5199,14 +6446,15 @@ class Grantbound:
                                 receipt=await self._record_denied(
                                     actor=actor,
                                     on_behalf_of=obo,
-                                    provenance=provenance,
+                                    provenance=_prov_opt(),
                                     capability=cap.id,
                                     operation=operation,
                                     resource_refs=refs,
                                     input_hash=base_input_hash,
-                                    decision=self._denial(req, "CONFIRMATION_REQUIRED"),
+                                    decision=self._denial(snapped_req, "CONFIRMATION_REQUIRED"),
                                     denied_subject=req.subject,
-                                )
+                                ),
+                                provenance_tags=receipt_provenance,
                             )
                         has_prepared_binding = True
                         bound_prepared_request_id = p_req_id
@@ -5215,13 +6463,13 @@ class Grantbound:
             # Check confirmation BEFORE consuming rate_limit or budget_cap slots
             needs_confirm = self.requires_confirmation(cap, decision)
             if needs_confirm and not await self._verify_confirmation(
-                req.confirmation, expected_confirm_hash, req, cap, decision
+                req.confirmation, expected_confirm_hash, snapped_req, cap, decision
             ):
                 return ExecuteWithResult(
                     receipt=await self._record_denied(
                         actor=actor,
                         on_behalf_of=obo,
-                        provenance=provenance,
+                        provenance=_prov_opt(),
                         capability=cap.id,
                         operation=operation,
                         resource_refs=refs,
@@ -5236,18 +6484,136 @@ class Grantbound:
                             expires_at=decision.expires_at,
                         ),
                         denied_subject=req.subject,
-                    )
+                    ),
+                    provenance_tags=receipt_provenance,
                 )
 
+            # Pre-check quotas across the full delegation chain before consuming confirmation so already-exceeded calls don't burn approvals
+            quota_subjects = self._quota_subjects_for(req.subject.id, used_grant)
+            pre_ok, pre_reason, _, _ = self._evaluate_quotas(quota_subjects, cap.id, decision.obligations, eval_ctx)
+            if not pre_ok:
+                return ExecuteWithResult(
+                    receipt=await self._record_denied(
+                        actor=actor,
+                        on_behalf_of=obo,
+                        provenance=_prov_opt(),
+                        capability=cap.id,
+                        operation=operation,
+                        resource_refs=refs,
+                        input_hash=expected_confirm_hash,
+                        decision=Decision(
+                            request_id=decision.request_id,
+                            effect="deny",
+                            reason_code=pre_reason or "RATE_LIMIT_EXCEEDED",
+                            matched_policies=list(decision.matched_policies),
+                            obligations=copy.deepcopy(decision.obligations),
+                            policy_version=decision.policy_version,
+                            expires_at=decision.expires_at,
+                        ),
+                        denied_subject=req.subject,
+                    ),
+                    provenance_tags=receipt_provenance,
+                )
+
+            # Consume prepared binding (or unprepared confirmation hash) BEFORE dispatching handler
+            if bound_prepared_request_id is not None and has_prepared_binding:
+                if bound_prepared_request_id in self._consumed_prepared_ids:
+                    return ExecuteWithResult(
+                        receipt=await self._record_denied(
+                            actor=actor,
+                            on_behalf_of=obo,
+                            provenance=_prov_opt(),
+                            capability=cap.id,
+                            operation=operation,
+                            resource_refs=refs,
+                            input_hash=expected_confirm_hash,
+                            decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
+                            denied_subject=req.subject,
+                        ),
+                        provenance_tags=receipt_provenance,
+                    )
+                self._prepared.pop(bound_prepared_request_id, None)
+                if self._prepared_by_hash.get(expected_confirm_hash) == bound_prepared_request_id:
+                    del self._prepared_by_hash[expected_confirm_hash]
+                _add_bounded(self._consumed_prepared_ids, bound_prepared_request_id, MAX_CONSUMED_PREPARED)
+                await self._mark_confirmation_hash_consumed(expected_confirm_hash)
+                if self._persistence is not None and hasattr(self._persistence, "consume_prepared_action"):
+                    try:
+                        consumed = await self._persistence.consume_prepared_action(bound_prepared_request_id)
+                        if consumed is False:
+                            return ExecuteWithResult(
+                                receipt=await self._record_denied(
+                                    actor=actor,
+                                    on_behalf_of=obo,
+                                    provenance=_prov_opt(),
+                                    capability=cap.id,
+                                    operation=operation,
+                                    resource_refs=refs,
+                                    input_hash=expected_confirm_hash,
+                                    decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
+                                    denied_subject=req.subject,
+                                ),
+                                provenance_tags=receipt_provenance,
+                            )
+                    except Exception as exc:
+                        logger.error("Grantbound persistence consume_prepared_action failed: %s", exc)
+                        return ExecuteWithResult(
+                            receipt=await self._record_denied(
+                                actor=actor,
+                                on_behalf_of=obo,
+                                provenance=_prov_opt(),
+                                capability=cap.id,
+                                operation=operation,
+                                resource_refs=refs,
+                                input_hash=expected_confirm_hash,
+                                decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
+                                denied_subject=req.subject,
+                            ),
+                            provenance_tags=receipt_provenance,
+                        )
+            elif needs_confirm and req.confirmation is not None:
+                if await self._is_confirmation_hash_consumed(req.confirmation.input_hash):
+                    return ExecuteWithResult(
+                        receipt=await self._record_denied(
+                            actor=actor,
+                            on_behalf_of=obo,
+                            provenance=_prov_opt(),
+                            capability=cap.id,
+                            operation=operation,
+                            resource_refs=refs,
+                            input_hash=expected_confirm_hash,
+                            decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
+                            denied_subject=req.subject,
+                        ),
+                        provenance_tags=receipt_provenance,
+                    )
+                marked = await self._mark_confirmation_hash_consumed(req.confirmation.input_hash)
+                if not marked:
+                    return ExecuteWithResult(
+                        receipt=await self._record_denied(
+                            actor=actor,
+                            on_behalf_of=obo,
+                            provenance=_prov_opt(),
+                            capability=cap.id,
+                            operation=operation,
+                            resource_refs=refs,
+                            input_hash=expected_confirm_hash,
+                            decision=self._denial(snapped_req, "PREPARED_DECISION_STALE"),
+                            denied_subject=req.subject,
+                        ),
+                        provenance_tags=receipt_provenance,
+                    )
+
+            # Synchronously re-evaluate AND commit quotas AFTER all awaits (zero async yield between check and commit)
             ok_quota, quota_reason, pending_rl, pending_b = self._evaluate_quotas(
-                req.subject.id, cap.id, decision.obligations, req.context
+                quota_subjects, cap.id, decision.obligations, eval_ctx
             )
             if not ok_quota:
                 return ExecuteWithResult(
                     receipt=await self._record_denied(
                         actor=actor,
                         on_behalf_of=obo,
-                        provenance=provenance,
+                        provenance=_prov_opt(),
                         capability=cap.id,
                         operation=operation,
                         resource_refs=refs,
@@ -5262,78 +6628,9 @@ class Grantbound:
                             expires_at=decision.expires_at,
                         ),
                         denied_subject=req.subject,
-                    )
+                    ),
+                    provenance_tags=receipt_provenance,
                 )
-
-            # Consume prepared binding (or unprepared confirmation hash) BEFORE dispatching handler
-            if bound_prepared_request_id is not None and has_prepared_binding:
-                if bound_prepared_request_id in self._consumed_prepared_ids:
-                    return ExecuteWithResult(
-                        receipt=await self._record_denied(
-                            actor=actor,
-                            on_behalf_of=obo,
-                            provenance=provenance,
-                            capability=cap.id,
-                            operation=operation,
-                            resource_refs=refs,
-                            input_hash=expected_confirm_hash,
-                            decision=self._denial(req, "PREPARED_DECISION_STALE"),
-                            denied_subject=req.subject,
-                        )
-                    )
-                self._prepared.pop(bound_prepared_request_id, None)
-                if self._prepared_by_hash.get(expected_confirm_hash) == bound_prepared_request_id:
-                    del self._prepared_by_hash[expected_confirm_hash]
-                _add_bounded(self._consumed_prepared_ids, bound_prepared_request_id, MAX_CONSUMED_PREPARED)
-                _add_bounded(self._consumed_prepared_hashes, expected_confirm_hash, MAX_CONSUMED_PREPARED)
-                if self._persistence is not None and hasattr(self._persistence, "consume_prepared_action"):
-                    try:
-                        consumed = await self._persistence.consume_prepared_action(bound_prepared_request_id)
-                        if consumed is False:
-                            return ExecuteWithResult(
-                                receipt=await self._record_denied(
-                                    actor=actor,
-                                    on_behalf_of=obo,
-                                    provenance=provenance,
-                                    capability=cap.id,
-                                    operation=operation,
-                                    resource_refs=refs,
-                                    input_hash=expected_confirm_hash,
-                                    decision=self._denial(req, "PREPARED_DECISION_STALE"),
-                                    denied_subject=req.subject,
-                                )
-                            )
-                    except Exception as exc:
-                        logger.error("Grantbound persistence consume_prepared_action failed: %s", exc)
-                        return ExecuteWithResult(
-                            receipt=await self._record_denied(
-                                actor=actor,
-                                on_behalf_of=obo,
-                                provenance=provenance,
-                                capability=cap.id,
-                                operation=operation,
-                                resource_refs=refs,
-                                input_hash=expected_confirm_hash,
-                                decision=self._denial(req, "PREPARED_DECISION_STALE"),
-                                denied_subject=req.subject,
-                            )
-                        )
-            elif needs_confirm and req.confirmation is not None:
-                if req.confirmation.input_hash in self._consumed_prepared_hashes:
-                    return ExecuteWithResult(
-                        receipt=await self._record_denied(
-                            actor=actor,
-                            on_behalf_of=obo,
-                            provenance=provenance,
-                            capability=cap.id,
-                            operation=operation,
-                            resource_refs=refs,
-                            input_hash=expected_confirm_hash,
-                            decision=self._denial(req, "PREPARED_DECISION_STALE"),
-                            denied_subject=req.subject,
-                        )
-                    )
-                _add_bounded(self._consumed_prepared_hashes, req.confirmation.input_hash, MAX_CONSUMED_PREPARED)
 
             _consume_action_token()
             self._commit_quotas(pending_rl, pending_b)
@@ -5341,11 +6638,12 @@ class Grantbound:
             delegation_chain = self._delegation_chain_for(used_grant) if used_grant is not None else None
             approved_by = req.confirmation.confirmed_by if req.confirmation is not None else None
             redact_fields = [p for ob in decision.obligations if ob.get("type") == "redact" for p in ob.get("fields", [])]
+            final_provenance = list(receipt_provenance)
 
             async def _run_execution() -> ExecuteWithResult:
                 try:
                     exec_ctx = ExecutionContext(
-                        req.context,
+                        eval_ctx,
                         request_id=decision.request_id,
                         idempotency_key=req.idempotency_key,
                         actor_id=req.subject.id,
@@ -5353,7 +6651,7 @@ class Grantbound:
                         on_progress=req.on_progress,
                     )
                     assert cap.handler is not None
-                    raw_result = await maybe_await(cap.handler(req.input, exec_ctx))
+                    raw_result = await maybe_await(cap.handler(snapped_input, exec_ctx))
                     if self._validate_outputs and raw_result is not None:
                         out_errors = validate_schema(raw_result, cap.output_schema)
                         if out_errors:
@@ -5368,7 +6666,7 @@ class Grantbound:
                         on_behalf_of=obo,
                         delegation_chain=delegation_chain,
                         approved_by=approved_by,
-                        provenance=provenance,
+                        provenance=final_provenance or None,
                         capability=cap.id,
                         operation=operation,
                         resource_refs=refs,
@@ -5381,10 +6679,15 @@ class Grantbound:
                         _set_bounded(
                             self._idempotency,
                             idemp_key,
-                            _IdempotencyEntry(input_hash=base_input_hash, receipt=receipt, result=result),
+                            _IdempotencyEntry(
+                                input_hash=base_input_hash,
+                                receipt=receipt,
+                                result=result,
+                                provenance_tags=final_provenance,
+                            ),
                             MAX_IDEMPOTENCY_ENTRIES,
                         )
-                    return ExecuteWithResult(receipt=receipt, result=result)
+                    return ExecuteWithResult(receipt=receipt, result=result, provenance_tags=final_provenance)
                 except Exception as exc:
                     err_result = {"error": str(exc) if isinstance(exc, Exception) else "unknown error"}
                     failed_dec = Decision(
@@ -5402,7 +6705,7 @@ class Grantbound:
                         on_behalf_of=obo,
                         delegation_chain=delegation_chain,
                         approved_by=approved_by,
-                        provenance=provenance,
+                        provenance=final_provenance or None,
                         capability=cap.id,
                         operation=operation,
                         resource_refs=refs,
@@ -5412,7 +6715,7 @@ class Grantbound:
                             ResultSummaryContext(operation=operation, capability=cap.id, status="failed", result=err_result)
                         ),
                     )
-                    return ExecuteWithResult(receipt=receipt, result=err_result)
+                    return ExecuteWithResult(receipt=receipt, result=err_result, provenance_tags=final_provenance)
                 finally:
                     if idemp_key is not None:
                         self._in_flight_idempotency.pop(idemp_key, None)
@@ -5447,22 +6750,30 @@ class Grantbound:
         max_depth: int = 0,
         enforce_attenuation: bool = False,
         obligations: Sequence[Obligation] | None = None,
+        confirmation: Confirmation | Mapping[str, Any] | None = None,
+        request_id: str | None = None,
     ) -> DelegationGrant:
         eval_ctx: RequestContext = dict(context or {})
         if purpose is not None:
             eval_ctx["purpose"] = purpose
         actor = _receipt_actor(from_subject)
-        prov = eval_ctx.get("provenance")
+        confirmation_obj = (
+            confirmation
+            if isinstance(confirmation, Confirmation)
+            else Confirmation.from_dict(confirmation)
+            if isinstance(confirmation, Mapping)
+            else None
+        )
 
         if not from_subject.authenticated:
             await self._record_denied(
                 actor=actor,
-                provenance=prov,
+                provenance=eval_ctx.get("provenance"),
                 capability=capability,
                 operation="delegate",
                 resource_refs=[ResourceRef(id=capability)],
                 decision=Decision(
-                    request_id=self._nonce(),
+                    request_id=request_id or self._nonce(),
                     effect="deny",
                     reason_code="NO_ACCOUNT",
                     matched_policies=[],
@@ -5479,6 +6790,8 @@ class Grantbound:
         if not _is_int_strict(max_depth) or int(max_depth) < 0 or int(max_depth) > 32:
             raise ValueError("GB_INVALID_INPUT:INVALID_MAX_DEPTH")
         requested_max_depth = int(max_depth)
+        if not isinstance(capability, str) or len(capability) == 0 or _has_control_chars(capability):
+            raise ValueError("GB_INVALID_RESOURCE_ID")
 
         res = self._resources.get(capability)
         if res is None and "*" not in capability:
@@ -5494,17 +6807,19 @@ class Grantbound:
             inherited_obligations = [*(inherited_obligations or []), *copy.deepcopy(list(obs))]
 
         decision_for_receipt = Decision(
-            request_id=self._nonce(),
+            request_id=request_id or self._nonce(),
             effect="allow",
             reason_code="ALLOWED",
             matched_policies=[],
             obligations=[],
             policy_version=self.policy.version(),
         )
+        delegate_obligations: list[Obligation] = []
+        parent_grant: DelegationGrant | None = None
 
-        async def _deny_and_raise(reason_code: str, decision_override: Decision | None = None) -> None:
+        async def _deny_and_raise(reason_code: str, decision_override: Decision | None = None) -> NoReturn:
             dec = decision_override or Decision(
-                request_id=self._nonce(),
+                request_id=request_id or self._nonce(),
                 effect="deny",
                 reason_code=reason_code,
                 matched_policies=[],
@@ -5513,7 +6828,7 @@ class Grantbound:
             )
             await self._record_denied(
                 actor=actor,
-                provenance=prov,
+                provenance=eval_ctx.get("provenance"),
                 capability=capability,
                 operation="delegate",
                 resource_refs=[ResourceRef(id=capability)],
@@ -5522,11 +6837,17 @@ class Grantbound:
             )
             raise PermissionError(f"GB_NOT_AUTHORIZED:{reason_code}")
 
+        grant_provenance = _merge_provenance(eval_ctx.get("provenance"))
+
         if parent_grant_id is not None:
             parent = self._delegations.get(parent_grant_id)
             if parent is None or parent.to_subject.id != from_subject.id or not self._is_delegation_chain_valid(parent):
                 await _deny_and_raise("INVALID_PARENT_GRANT")
-            assert parent is not None
+            parent_grant = parent
+            # Inherit transitive taint from parent delegation chain BEFORE evaluating sub-delegation policies/guardrails
+            grant_provenance = _merge_provenance(eval_ctx.get("provenance"), self._delegation_chain_provenance(parent))
+            if grant_provenance:
+                eval_ctx["provenance"] = grant_provenance
             parent_depth = parent.max_depth or 0
             if parent_depth <= 0 or requested_max_depth >= parent_depth or requested_max_depth < 0:
                 await _deny_and_raise("DELEGATION_DEPTH_EXCEEDED")
@@ -5558,6 +6879,11 @@ class Grantbound:
             _append_obligations(sub_del_auth.obligations)
             for rule in sub_escalate:
                 _append_obligations(rule.obligations or [])
+            delegate_obligations = [
+                *(parent.obligations or []),
+                *sub_del_auth.obligations,
+                *(ob for r in sub_escalate for ob in (r.obligations or [])),
+            ]
             decision_for_receipt = Decision(
                 request_id=sub_del_auth.request_id,
                 effect="allow",
@@ -5583,6 +6909,7 @@ class Grantbound:
             if d.effect != "allow":
                 await _deny_and_raise(d.reason_code, d)
             _append_obligations(d.obligations)
+            delegate_obligations = list(d.obligations)
             decision_for_receipt = d
             if self._strict_delegation or enforce_attenuation:
                 for op in operations:
@@ -5611,6 +6938,160 @@ class Grantbound:
                         )
                     _append_obligations(check.obligations)
 
+        # Enforce confirmation / human_review obligations attached to the delegate decision itself
+        requires_delegate_confirm = self._obligations_require_confirmation(delegate_obligations)
+        delegate_quota_subjects = self._quota_subjects_for(from_subject.id, parent_grant)
+        if requires_delegate_confirm:
+            delegate_input: dict[str, Any] = {
+                "to": to_subject.id,
+                "capability": capability,
+                "operations": sorted(set(operations)),
+                "maxDepth": requested_max_depth,
+            }
+            if scope is not None:
+                delegate_input["scope"] = scope
+            if purpose is not None:
+                delegate_input["purpose"] = purpose
+            if parent_grant_id is not None:
+                delegate_input["parentGrantId"] = parent_grant_id
+            binding: dict[str, Any] = {
+                "capability": capability,
+                "operation": "delegate",
+                "input": delegate_input,
+                "policyVersion": decision_for_receipt.policy_version,
+                "subjectId": from_subject.id,
+            }
+            if scope is not None:
+                binding["scope"] = scope
+            if purpose is not None:
+                binding["purpose"] = purpose
+            if request_id is not None:
+                binding["requestId"] = request_id
+            expected_delegate_hash = canonical_confirmation_hash(binding, self._confirmation_key)
+            confirm_mode: ConfirmationMode = (
+                "human_review"
+                if any(
+                    o.get("type") == "human_review"
+                    or (o.get("type") == "require_confirmation" and o.get("mode") == "human_review")
+                    for o in delegate_obligations
+                )
+                else "explicit"
+            )
+            synthetic_cap = Capability(
+                id=capability,
+                type="capability",
+                version=res.version if res is not None else "1.0",
+                sensitivity=res.sensitivity if res is not None else "confidential",
+                schema={"type": "object"},
+                operation="delegate",
+                input_schema={"type": "object"},
+                output_schema={"type": "object"},
+                side_effects=["delegate"],
+                risk="high",
+                confirmation=confirm_mode,
+                idempotency="none",
+                reversibility="reversible",
+                handler=lambda _inp, _ctx: None,
+            )
+            synthetic_req = ExecutionRequest(
+                request_id=request_id,
+                subject=from_subject,
+                capability=capability,
+                operation="delegate",
+                input=delegate_input,
+                scope=scope,
+                purpose=purpose,
+                confirmation=confirmation_obj,
+                context=eval_ctx,
+            )
+            confirm_decision = Decision(
+                request_id=decision_for_receipt.request_id,
+                effect=decision_for_receipt.effect,
+                reason_code=decision_for_receipt.reason_code,
+                matched_policies=list(decision_for_receipt.matched_policies),
+                obligations=copy.deepcopy(delegate_obligations),
+                policy_version=decision_for_receipt.policy_version,
+                expires_at=decision_for_receipt.expires_at,
+            )
+            if not await self._verify_confirmation(
+                confirmation_obj, expected_delegate_hash, synthetic_req, synthetic_cap, confirm_decision
+            ):
+                await _deny_and_raise(
+                    "CONFIRMATION_REQUIRED",
+                    Decision(
+                        request_id=decision_for_receipt.request_id,
+                        effect="deny",
+                        reason_code="CONFIRMATION_REQUIRED",
+                        matched_policies=list(decision_for_receipt.matched_policies),
+                        obligations=copy.deepcopy(decision_for_receipt.obligations),
+                        policy_version=decision_for_receipt.policy_version,
+                        expires_at=decision_for_receipt.expires_at,
+                    ),
+                )
+            if confirmation_obj is not None and await self._is_confirmation_hash_consumed(confirmation_obj.input_hash):
+                await _deny_and_raise(
+                    "PREPARED_DECISION_STALE",
+                    Decision(
+                        request_id=decision_for_receipt.request_id,
+                        effect="deny",
+                        reason_code="PREPARED_DECISION_STALE",
+                        matched_policies=list(decision_for_receipt.matched_policies),
+                        obligations=copy.deepcopy(decision_for_receipt.obligations),
+                        policy_version=decision_for_receipt.policy_version,
+                        expires_at=decision_for_receipt.expires_at,
+                    ),
+                )
+            pre_ok, pre_reason, _, _ = self._evaluate_quotas(
+                delegate_quota_subjects, capability, delegate_obligations, eval_ctx
+            )
+            if not pre_ok:
+                await _deny_and_raise(
+                    pre_reason or "RATE_LIMIT_EXCEEDED",
+                    Decision(
+                        request_id=decision_for_receipt.request_id,
+                        effect="deny",
+                        reason_code=pre_reason or "RATE_LIMIT_EXCEEDED",
+                        matched_policies=list(decision_for_receipt.matched_policies),
+                        obligations=copy.deepcopy(decision_for_receipt.obligations),
+                        policy_version=decision_for_receipt.policy_version,
+                        expires_at=decision_for_receipt.expires_at,
+                    ),
+                )
+            if confirmation_obj is not None:
+                marked = await self._mark_confirmation_hash_consumed(confirmation_obj.input_hash)
+                if not marked:
+                    await _deny_and_raise(
+                        "PREPARED_DECISION_STALE",
+                        Decision(
+                            request_id=decision_for_receipt.request_id,
+                            effect="deny",
+                            reason_code="PREPARED_DECISION_STALE",
+                            matched_policies=list(decision_for_receipt.matched_policies),
+                            obligations=copy.deepcopy(decision_for_receipt.obligations),
+                            policy_version=decision_for_receipt.policy_version,
+                            expires_at=decision_for_receipt.expires_at,
+                        ),
+                    )
+
+        # Synchronous quota check + commit AFTER awaits
+        ok_quota, quota_reason, pending_rl, pending_b = self._evaluate_quotas(
+            delegate_quota_subjects, capability, delegate_obligations, eval_ctx
+        )
+        if not ok_quota:
+            await _deny_and_raise(
+                quota_reason or "RATE_LIMIT_EXCEEDED",
+                Decision(
+                    request_id=decision_for_receipt.request_id,
+                    effect="deny",
+                    reason_code=quota_reason or "RATE_LIMIT_EXCEEDED",
+                    matched_policies=list(decision_for_receipt.matched_policies),
+                    obligations=copy.deepcopy(decision_for_receipt.obligations),
+                    policy_version=decision_for_receipt.policy_version,
+                    expires_at=decision_for_receipt.expires_at,
+                ),
+            )
+        self._commit_quotas(pending_rl, pending_b)
+
         self._prune_expired_delegations()
         deduped_ops = list(dict.fromkeys(operations))
         grant = _clone_delegation(
@@ -5626,6 +7107,7 @@ class Grantbound:
                 parent_grant_id=parent_grant_id,
                 max_depth=requested_max_depth,
                 obligations=inherited_obligations,
+                provenance=grant_provenance or None,
             )
         )
         if self._persistence is not None:
@@ -5634,7 +7116,9 @@ class Grantbound:
         await self._record(
             status="succeeded",
             actor=actor,
-            provenance=prov,
+            delegation_chain=self._delegation_chain_for(parent_grant) if parent_grant is not None else None,
+            approved_by=confirmation_obj.confirmed_by if confirmation_obj is not None else None,
+            provenance=grant_provenance or None,
             capability=grant.capability,
             operation="delegate",
             resource_refs=[ResourceRef(id=grant.capability)],
@@ -5654,7 +7138,7 @@ class Grantbound:
         return _clone_delegation(grant)
 
     def revoke_grant(self, grant_id: str) -> _AwaitableVoid:
-        """Revoke a delegation grant and cascade-revoke all descendants. Updates memory synchronously and returns an awaitable for durable persistence."""
+        """Revoke a delegation grant and cascade-revoke all descendants. Updates memory synchronously and tracks/returns durable persistence."""
         to_revoke: set[str] = {grant_id}
         added = True
         while added:
@@ -5689,12 +7173,39 @@ class Grantbound:
             return _AwaitableVoid(None)
 
         persist = self._persistence
+        started = False
 
         async def _persist_revoke() -> None:
+            nonlocal started
+            if started:
+                return
+            started = True
             for gid, _ in revoked_entries:
                 await persist.revoke_grant(gid)
 
-        return _AwaitableVoid(_persist_revoke())
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._deferred_persistence_coros.append((_persist_revoke, "revoke_grant"))
+            return _AwaitableVoid(_persist_revoke)
+
+        async def _tracked_revoke() -> None:
+            try:
+                await _persist_revoke()
+            except Exception as exc:
+                self._record_persistence_error(exc, "revoke_grant")
+                raise
+
+        task = loop.create_task(_tracked_revoke())
+        self._pending_persistence_tasks.add(task)
+
+        def _on_done(t: asyncio.Task[None]) -> None:
+            self._pending_persistence_tasks.discard(t)
+            if not t.cancelled():
+                t.exception()
+
+        task.add_done_callback(_on_done)
+        return _AwaitableVoid(task)
 
     async def reverse(
         self,
@@ -5772,6 +7283,8 @@ class Grantbound:
                     subject=subject,
                     operation="read",
                     resource=ResourceRef(id=original.capability),
+                    scope=scope,
+                    purpose=purpose if purpose is not None else ctx.get("purpose"),
                     context=ctx,
                 )
             )
@@ -5795,13 +7308,13 @@ class Grantbound:
                 decision=self._denial(req_for_denial, "RECEIPT_ALREADY_REVERSED"),
                 denied_subject=subject,
             )
-        self._reversed_receipts.add(receipt_id)
+        _add_bounded(self._reversed_receipts, receipt_id, MAX_REVERSED_RECEIPTS)
         reversed_at = to_iso_ms(self._clock())
         claimed_in_persistence = False
         if self._persistence is not None and hasattr(self._persistence, "mark_receipt_reversed"):
             claimed = await self._persistence.mark_receipt_reversed(receipt_id, reversed_at)
             if claimed is False:
-                self._reversed_receipts.discard(receipt_id)
+                self._reversed_receipts.pop(receipt_id, None)
                 return await self._record_denied(
                     actor=_receipt_actor(subject),
                     capability=original.reversible_by,
@@ -5825,7 +7338,7 @@ class Grantbound:
             context={**ctx, "purpose": purpose or "reverse"},
         )
         if result.status != "succeeded":
-            self._reversed_receipts.discard(receipt_id)
+            self._reversed_receipts.pop(receipt_id, None)
             if claimed_in_persistence and self._persistence is not None and hasattr(self._persistence, "unmark_receipt_reversed"):
                 try:
                     await self._persistence.unmark_receipt_reversed(receipt_id)
@@ -5833,6 +7346,9 @@ class Grantbound:
                     pass
         else:
             original.reversed_at = reversed_at
+            mark_rev = getattr(self.receipts, "mark_reversed", None)
+            if callable(mark_rev):
+                mark_rev(receipt_id, reversed_at)
         return result
 
     def confirm(
@@ -5889,23 +7405,247 @@ class Grantbound:
         resource: str,
         events: Sequence[str],
         scope: Scope | None = None,
+        purpose: str | None = None,
+        delegation: DelegationGrant | Mapping[str, Any] | None = None,
+        confirmation: Confirmation | Mapping[str, Any] | None = None,
+        request_id: str | None = None,
         context: RequestContext | None = None,
     ) -> Subscription:
         res = self._resources.get(resource)
         if res is None:
             raise KeyError("GB_RESOURCE_NOT_FOUND")
         ctx = dict(context or {})
-        decision = self._authorize_read_or_delegated_sync(subject, res, ctx, scope)
+        eff_purpose = purpose if purpose is not None else ctx.get("purpose")
+        confirmation_obj = (
+            confirmation
+            if isinstance(confirmation, Confirmation)
+            else Confirmation.from_dict(confirmation)
+            if isinstance(confirmation, Mapping)
+            else None
+        )
+        decision, used_grant, eval_ctx = self._authorize_read_or_delegated_with_grant_sync(
+            subject, res, ctx, scope, eff_purpose, delegation
+        )
+        raw_ctx_obo = eval_ctx.get("onBehalfOf", eval_ctx.get("on_behalf_of"))
+        obo = ActorRef.from_dict(raw_ctx_obo) if raw_ctx_obo is not None else None
         if decision.effect != "allow":
+            await self._record_denied(
+                actor=_receipt_actor(subject),
+                on_behalf_of=obo,
+                provenance=eval_ctx.get("provenance"),
+                capability=res.id,
+                operation="read",
+                resource_refs=[ResourceRef(id=res.id)],
+                decision=decision,
+                denied_subject=subject,
+            )
             raise PermissionError(f"GB_NOT_AUTHORIZED:{decision.reason_code}")
+
+        quota_subjects = self._quota_subjects_for(subject.id, used_grant)
+        requires_sub_confirm = self._obligations_require_confirmation(decision.obligations)
+        confirmed = False
+        if requires_sub_confirm:
+            sub_input: dict[str, Any] = {"events": sorted(events)}
+            if scope is not None:
+                sub_input["scope"] = scope
+            binding: dict[str, Any] = {
+                "capability": res.id,
+                "operation": "read",
+                "input": sub_input,
+                "policyVersion": decision.policy_version,
+                "subjectId": subject.id,
+            }
+            if scope is not None:
+                binding["scope"] = scope
+            if eff_purpose is not None:
+                binding["purpose"] = eff_purpose
+            if request_id is not None:
+                binding["requestId"] = request_id
+            expected_sub_hash = canonical_confirmation_hash(binding, self._confirmation_key)
+            confirm_mode: ConfirmationMode = (
+                "human_review"
+                if any(
+                    o.get("type") == "human_review"
+                    or (o.get("type") == "require_confirmation" and o.get("mode") == "human_review")
+                    for o in decision.obligations
+                )
+                else "explicit"
+            )
+            synthetic_cap = Capability(
+                id=res.id,
+                type="capability",
+                version=res.version,
+                sensitivity=res.sensitivity,
+                description=res.description,
+                schema=res.schema,
+                owner=res.owner,
+                metadata=res.metadata,
+                provenance_tags=res.provenance_tags,
+                operation="read",
+                input_schema=res.schema,
+                output_schema=res.schema,
+                side_effects=[],
+                risk="medium",
+                confirmation=confirm_mode,
+                idempotency="none",
+                reversibility="reversible",
+                handler=lambda _inp, _ctx: None,
+            )
+            synthetic_req = ExecutionRequest(
+                request_id=request_id,
+                subject=subject,
+                capability=res.id,
+                operation="read",
+                input=sub_input,
+                scope=scope,
+                purpose=eff_purpose,
+                confirmation=confirmation_obj,
+                context=eval_ctx,
+            )
+            if not await self._verify_confirmation(confirmation_obj, expected_sub_hash, synthetic_req, synthetic_cap, decision):
+                await self._record_denied(
+                    actor=_receipt_actor(subject),
+                    on_behalf_of=obo,
+                    provenance=eval_ctx.get("provenance"),
+                    capability=res.id,
+                    operation="read",
+                    resource_refs=[ResourceRef(id=res.id)],
+                    input_hash=expected_sub_hash,
+                    decision=Decision(
+                        request_id=decision.request_id,
+                        effect="deny",
+                        reason_code="CONFIRMATION_REQUIRED",
+                        matched_policies=list(decision.matched_policies),
+                        obligations=copy.deepcopy(decision.obligations),
+                        policy_version=decision.policy_version,
+                        expires_at=decision.expires_at,
+                    ),
+                    denied_subject=subject,
+                )
+                raise PermissionError("GB_NOT_AUTHORIZED:CONFIRMATION_REQUIRED")
+            if confirmation_obj is not None and await self._is_confirmation_hash_consumed(confirmation_obj.input_hash):
+                await self._record_denied(
+                    actor=_receipt_actor(subject),
+                    on_behalf_of=obo,
+                    provenance=eval_ctx.get("provenance"),
+                    capability=res.id,
+                    operation="read",
+                    resource_refs=[ResourceRef(id=res.id)],
+                    input_hash=expected_sub_hash,
+                    decision=Decision(
+                        request_id=decision.request_id,
+                        effect="deny",
+                        reason_code="PREPARED_DECISION_STALE",
+                        matched_policies=list(decision.matched_policies),
+                        obligations=copy.deepcopy(decision.obligations),
+                        policy_version=decision.policy_version,
+                        expires_at=decision.expires_at,
+                    ),
+                    denied_subject=subject,
+                )
+                raise PermissionError("GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE")
+            pre_ok, pre_reason, _, _ = self._evaluate_quotas(quota_subjects, res.id, decision.obligations, eval_ctx)
+            if not pre_ok:
+                await self._record_denied(
+                    actor=_receipt_actor(subject),
+                    on_behalf_of=obo,
+                    provenance=eval_ctx.get("provenance"),
+                    capability=res.id,
+                    operation="read",
+                    resource_refs=[ResourceRef(id=res.id)],
+                    input_hash=expected_sub_hash,
+                    decision=Decision(
+                        request_id=decision.request_id,
+                        effect="deny",
+                        reason_code=pre_reason or "RATE_LIMIT_EXCEEDED",
+                        matched_policies=list(decision.matched_policies),
+                        obligations=copy.deepcopy(decision.obligations),
+                        policy_version=decision.policy_version,
+                        expires_at=decision.expires_at,
+                    ),
+                    denied_subject=subject,
+                )
+                raise PermissionError(f"GB_NOT_AUTHORIZED:{pre_reason or 'RATE_LIMIT_EXCEEDED'}")
+            if confirmation_obj is not None:
+                marked = await self._mark_confirmation_hash_consumed(confirmation_obj.input_hash)
+                if not marked:
+                    await self._record_denied(
+                        actor=_receipt_actor(subject),
+                        on_behalf_of=obo,
+                        provenance=eval_ctx.get("provenance"),
+                        capability=res.id,
+                        operation="read",
+                        resource_refs=[ResourceRef(id=res.id)],
+                        input_hash=expected_sub_hash,
+                        decision=Decision(
+                            request_id=decision.request_id,
+                            effect="deny",
+                            reason_code="PREPARED_DECISION_STALE",
+                            matched_policies=list(decision.matched_policies),
+                            obligations=copy.deepcopy(decision.obligations),
+                            policy_version=decision.policy_version,
+                            expires_at=decision.expires_at,
+                        ),
+                        denied_subject=subject,
+                    )
+                    raise PermissionError("GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE")
+            confirmed = True
+
+        ok_quota, quota_reason, pending_rl, pending_b = self._evaluate_quotas(
+            quota_subjects, res.id, decision.obligations, eval_ctx
+        )
+        if not ok_quota:
+            await self._record_denied(
+                actor=_receipt_actor(subject),
+                on_behalf_of=obo,
+                provenance=eval_ctx.get("provenance"),
+                capability=res.id,
+                operation="read",
+                resource_refs=[ResourceRef(id=res.id)],
+                decision=Decision(
+                    request_id=decision.request_id,
+                    effect="deny",
+                    reason_code=quota_reason or "RATE_LIMIT_EXCEEDED",
+                    matched_policies=list(decision.matched_policies),
+                    obligations=copy.deepcopy(decision.obligations),
+                    policy_version=decision.policy_version,
+                    expires_at=decision.expires_at,
+                ),
+                denied_subject=subject,
+            )
+            raise PermissionError(f"GB_NOT_AUTHORIZED:{quota_reason or 'RATE_LIMIT_EXCEEDED'}")
+        self._commit_quotas(pending_rl, pending_b)
+
+        resource_provenance = _merge_provenance(
+            eval_ctx.get("provenance"),
+            res.provenance_tags,
+            ["restricted_data"] if res.sensitivity == "restricted" else None,
+        )
+        await self._record(
+            status="succeeded",
+            actor=_receipt_actor(subject),
+            on_behalf_of=obo,
+            delegation_chain=self._delegation_chain_for(used_grant) if used_grant is not None else None,
+            approved_by=confirmation_obj.confirmed_by if confirmation_obj is not None else None,
+            provenance=resource_provenance or None,
+            capability=res.id,
+            operation="read",
+            resource_refs=[ResourceRef(id=res.id)],
+            decision=decision,
+            result_summary={"subscribed": True, "events": list(events)},
+        )
+
         subs = self._subscriptions.setdefault(resource, [])
         active = _ActiveSubscription(
             subject=subject,
             resource=resource,
             events=list(events),
             scope=scope,
-            context=ctx,
+            purpose=eff_purpose,
+            delegation=_clone_delegation(used_grant) if used_grant is not None else None,
+            context=eval_ctx,
             decision=decision,
+            confirmed=confirmed,
         )
         subs.append(active)
 
@@ -5936,38 +7676,340 @@ class Grantbound:
                 resource=ResourceRef.from_dict(event["resource"]),
                 type=str(event["type"]),
                 data=event.get("data"),
+                provenance_tags=event.get("provenanceTags", event.get("provenance_tags")),
             )
         )
         subs = self._subscriptions.get(ev.resource.id)
         if not subs:
             return
         res = self._resources.get(ev.resource.id)
+        event_provenance = _merge_provenance(
+            ev.provenance_tags,
+            res.provenance_tags if res is not None else None,
+            ["restricted_data"] if (res is not None and res.sensitivity == "restricted") else None,
+        )
         for sub in list(subs):
             if sub.closed:
                 if sub in subs:
                     subs.remove(sub)
                 continue
-            next_dec = (
-                self._authorize_read_or_delegated_sync(sub.subject, res, sub.context, sub.scope)
+            evaluated = (
+                self._authorize_read_or_delegated_with_grant_sync(
+                    sub.subject, res, sub.context, sub.scope, sub.purpose, sub.delegation
+                )
                 if res is not None
                 else None
             )
-            if next_dec is None or next_dec.effect != "allow":
+            next_dec = evaluated[0] if evaluated is not None else None
+            if (
+                next_dec is None
+                or next_dec.effect != "allow"
+                or (not sub.confirmed and self._obligations_require_confirmation(next_dec.obligations))
+            ):
                 self._revoke_subscription(sub, subs, ev.resource.id)
                 continue
             sub.decision = next_dec
             if sub.events and "*" not in sub.events and ev.type not in sub.events:
                 continue
             redact_fields = [p for ob in sub.decision.obligations if ob.get("type") == "redact" for p in ob.get("fields", [])]
-            delivered = (
-                ResourceEvent(resource=ev.resource, type=ev.type, data=redact_value(ev.data, redact_fields))
-                if (redact_fields and ev.data is not None)
-                else ev
+            delivered_data = redact_value(ev.data, redact_fields) if (redact_fields and ev.data is not None) else ev.data
+            delivered = ResourceEvent(
+                resource=ev.resource,
+                type=ev.type,
+                data=delivered_data,
+                provenance_tags=list(event_provenance) if event_provenance else None,
             )
             for cb in list(sub.event_callbacks):
                 cb(delivered)
         if not subs and ev.resource.id in self._subscriptions:
             del self._subscriptions[ev.resource.id]
+
+    async def _execute_mcp_prompt(
+        self,
+        *,
+        prompt: MCPPrompt,
+        target_resource_id: str,
+        require_policy: bool,
+        subject: Subject,
+        args: Mapping[str, Any],
+        scope: Scope | None,
+        context: RequestContext,
+        confirmation: Confirmation | None,
+        request_id: str | None,
+    ) -> tuple[bool, Any]:
+        raw_ctx_obo = context.get("onBehalfOf", context.get("on_behalf_of"))
+        obo = ActorRef.from_dict(raw_ctx_obo) if raw_ctx_obo is not None else None
+        try:
+            snapped_args = _snapshot_plain_data(dict(args))
+        except Exception:
+            await self._record_denied(
+                actor=_receipt_actor(subject),
+                on_behalf_of=obo,
+                provenance=context.get("provenance"),
+                capability=target_resource_id,
+                operation="read",
+                resource_refs=[ResourceRef(id=target_resource_id)],
+                decision=Decision(
+                    request_id=request_id or self._nonce(),
+                    effect="deny",
+                    reason_code="INVALID_INPUT",
+                    matched_policies=[],
+                    obligations=[],
+                    policy_version=self.policy.version(),
+                ),
+                denied_subject=subject,
+            )
+            return False, "GB_INVALID_INPUT:CIRCULAR_INPUT"
+
+        auth_req = AuthorizationRequest(
+            request_id=request_id,
+            subject=subject,
+            operation="read",
+            resource=ResourceRef(id=target_resource_id),
+            scope=scope,
+            purpose=context.get("purpose"),
+            proposed_input=snapped_args,
+            context=context,
+        )
+        if require_policy:
+            sim = await self.simulate(auth_req)
+            decision = sim.decision
+            if decision.effect != "allow":
+                await self._record_denied(
+                    actor=_receipt_actor(subject),
+                    on_behalf_of=obo,
+                    provenance=context.get("provenance"),
+                    capability=target_resource_id,
+                    operation="read",
+                    resource_refs=[ResourceRef(id=target_resource_id)],
+                    decision=decision,
+                    denied_subject=subject,
+                )
+                return False, f"GB_NOT_AUTHORIZED:{decision.reason_code}"
+        elif not subject.authenticated:
+            denied = Decision(
+                request_id=request_id or self._nonce(),
+                effect="deny",
+                reason_code="NO_ACCOUNT",
+                matched_policies=[],
+                obligations=[],
+                policy_version=self.policy.version(),
+            )
+            await self._record_denied(
+                actor=_receipt_actor(subject),
+                on_behalf_of=obo,
+                provenance=context.get("provenance"),
+                capability=target_resource_id,
+                operation="read",
+                resource_refs=[ResourceRef(id=target_resource_id)],
+                decision=denied,
+                denied_subject=subject,
+            )
+            return False, "GB_NOT_AUTHORIZED:NO_ACCOUNT"
+        else:
+            escalate_rules = self._escalate_rules_for(auth_req)
+            decision = Decision(
+                request_id=request_id or self._nonce(),
+                effect="allow",
+                reason_code="ALLOWED",
+                matched_policies=[r.id for r in escalate_rules],
+                obligations=_obligations_of(escalate_rules),
+                policy_version=self.policy.version(),
+            )
+
+        if self._obligations_require_confirmation(decision.obligations):
+            binding: dict[str, Any] = {
+                "capability": target_resource_id,
+                "operation": "read",
+                "input": snapped_args,
+                "policyVersion": decision.policy_version,
+                "subjectId": subject.id,
+            }
+            if scope is not None:
+                binding["scope"] = scope
+            if context.get("purpose") is not None:
+                binding["purpose"] = context.get("purpose")
+            if request_id is not None:
+                binding["requestId"] = request_id
+            expected_hash = canonical_confirmation_hash(binding, self._confirmation_key)
+            confirm_mode: ConfirmationMode = (
+                "human_review"
+                if any(
+                    o.get("type") == "human_review"
+                    or (o.get("type") == "require_confirmation" and o.get("mode") == "human_review")
+                    for o in decision.obligations
+                )
+                else "explicit"
+            )
+            prompt_res_meta = self._resources.get(target_resource_id)
+            synthetic_cap = Capability(
+                id=target_resource_id,
+                type="capability",
+                version=prompt_res_meta.version if prompt_res_meta is not None else "1.0",
+                sensitivity=prompt_res_meta.sensitivity if prompt_res_meta is not None else "confidential",
+                schema={"type": "object"},
+                operation="read",
+                input_schema={"type": "object"},
+                output_schema={"type": "object"},
+                side_effects=[],
+                risk="medium",
+                confirmation=confirm_mode,
+                idempotency="none",
+                reversibility="reversible",
+                handler=lambda _inp, _ctx: None,
+            )
+            synthetic_req = ExecutionRequest(
+                request_id=request_id,
+                subject=subject,
+                capability=target_resource_id,
+                operation="read",
+                input=snapped_args,
+                scope=scope,
+                purpose=context.get("purpose"),
+                confirmation=confirmation,
+                context=context,
+            )
+            if not await self._verify_confirmation(confirmation, expected_hash, synthetic_req, synthetic_cap, decision):
+                await self._record_denied(
+                    actor=_receipt_actor(subject),
+                    on_behalf_of=obo,
+                    provenance=context.get("provenance"),
+                    capability=target_resource_id,
+                    operation="read",
+                    resource_refs=[ResourceRef(id=target_resource_id)],
+                    input_hash=expected_hash,
+                    decision=Decision(
+                        request_id=decision.request_id,
+                        effect="deny",
+                        reason_code="CONFIRMATION_REQUIRED",
+                        matched_policies=list(decision.matched_policies),
+                        obligations=copy.deepcopy(decision.obligations),
+                        policy_version=decision.policy_version,
+                        expires_at=decision.expires_at,
+                    ),
+                    denied_subject=subject,
+                )
+                return False, "GB_NOT_AUTHORIZED:CONFIRMATION_REQUIRED"
+            if confirmation is not None and await self._is_confirmation_hash_consumed(confirmation.input_hash):
+                await self._record_denied(
+                    actor=_receipt_actor(subject),
+                    on_behalf_of=obo,
+                    provenance=context.get("provenance"),
+                    capability=target_resource_id,
+                    operation="read",
+                    resource_refs=[ResourceRef(id=target_resource_id)],
+                    input_hash=expected_hash,
+                    decision=Decision(
+                        request_id=decision.request_id,
+                        effect="deny",
+                        reason_code="PREPARED_DECISION_STALE",
+                        matched_policies=list(decision.matched_policies),
+                        obligations=copy.deepcopy(decision.obligations),
+                        policy_version=decision.policy_version,
+                        expires_at=decision.expires_at,
+                    ),
+                    denied_subject=subject,
+                )
+                return False, "GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE"
+            pre_ok, pre_reason, _, _ = self._evaluate_quotas(subject.id, target_resource_id, decision.obligations, context)
+            if not pre_ok:
+                await self._record_denied(
+                    actor=_receipt_actor(subject),
+                    on_behalf_of=obo,
+                    provenance=context.get("provenance"),
+                    capability=target_resource_id,
+                    operation="read",
+                    resource_refs=[ResourceRef(id=target_resource_id)],
+                    input_hash=expected_hash,
+                    decision=Decision(
+                        request_id=decision.request_id,
+                        effect="deny",
+                        reason_code=pre_reason or "RATE_LIMIT_EXCEEDED",
+                        matched_policies=list(decision.matched_policies),
+                        obligations=copy.deepcopy(decision.obligations),
+                        policy_version=decision.policy_version,
+                        expires_at=decision.expires_at,
+                    ),
+                    denied_subject=subject,
+                )
+                return False, f"GB_NOT_AUTHORIZED:{pre_reason or 'RATE_LIMIT_EXCEEDED'}"
+            if confirmation is not None:
+                marked = await self._mark_confirmation_hash_consumed(confirmation.input_hash)
+                if not marked:
+                    await self._record_denied(
+                        actor=_receipt_actor(subject),
+                        on_behalf_of=obo,
+                        provenance=context.get("provenance"),
+                        capability=target_resource_id,
+                        operation="read",
+                        resource_refs=[ResourceRef(id=target_resource_id)],
+                        input_hash=expected_hash,
+                        decision=Decision(
+                            request_id=decision.request_id,
+                            effect="deny",
+                            reason_code="PREPARED_DECISION_STALE",
+                            matched_policies=list(decision.matched_policies),
+                            obligations=copy.deepcopy(decision.obligations),
+                            policy_version=decision.policy_version,
+                            expires_at=decision.expires_at,
+                        ),
+                        denied_subject=subject,
+                    )
+                    return False, "GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE"
+
+        ok_quota, quota_reason, pending_rl, pending_b = self._evaluate_quotas(
+            subject.id, target_resource_id, decision.obligations, context
+        )
+        if not ok_quota:
+            await self._record_denied(
+                actor=_receipt_actor(subject),
+                on_behalf_of=obo,
+                provenance=context.get("provenance"),
+                capability=target_resource_id,
+                operation="read",
+                resource_refs=[ResourceRef(id=target_resource_id)],
+                decision=Decision(
+                    request_id=decision.request_id,
+                    effect="deny",
+                    reason_code=quota_reason or "RATE_LIMIT_EXCEEDED",
+                    matched_policies=list(decision.matched_policies),
+                    obligations=copy.deepcopy(decision.obligations),
+                    policy_version=decision.policy_version,
+                    expires_at=decision.expires_at,
+                ),
+                denied_subject=subject,
+            )
+            return False, f"GB_NOT_AUTHORIZED:{quota_reason or 'RATE_LIMIT_EXCEEDED'}"
+        self._commit_quotas(pending_rl, pending_b)
+
+        raw_prompt_result = await maybe_await(prompt.get(snapped_args, subject))
+        redact_fields = [p for ob in decision.obligations if ob.get("type") == "redact" for p in ob.get("fields", [])]
+        prompt_result = redact_value(raw_prompt_result, redact_fields) if (redact_fields and raw_prompt_result is not None) else raw_prompt_result
+        prompt_res = self._resources.get(target_resource_id)
+        receipt_prov = _merge_provenance(
+            context.get("provenance"),
+            prompt_res.provenance_tags if prompt_res is not None else None,
+            ["restricted_data"] if (prompt_res is not None and prompt_res.sensitivity == "restricted") else None,
+        )
+        await self._record(
+            status="succeeded",
+            actor=_receipt_actor(subject),
+            on_behalf_of=obo,
+            approved_by=confirmation.confirmed_by if confirmation is not None else None,
+            provenance=receipt_prov or None,
+            capability=target_resource_id,
+            operation="read",
+            resource_refs=[ResourceRef(id=target_resource_id)],
+            input_hash=_hash_value(snapped_args, self._confirmation_key),
+            decision=decision,
+        )
+        return True, prompt_result
+
+    def _now(self) -> datetime:
+        return self._clock()
+
+    def _next_nonce(self) -> str:
+        return self._nonce()
 
     def _valid_delegation(self, grant: DelegationGrant, request: ExecutionRequest, cap: Capability) -> bool:
         purpose = request.purpose if request.purpose is not None else request.context.get("purpose")
@@ -6101,7 +8143,11 @@ def deny_by_default(**kwargs: Any) -> Grantbound:
 
 
 def verify_action_token(view: AuthorizedView, token: str) -> AuthorizedCapability | None:
-    return next((cap for cap in view.capabilities if cap.action_token == token), None)
+    matched: AuthorizedCapability | None = None
+    for cap in view.capabilities:
+        if isinstance(cap.action_token, str) and hashes_match(cap.action_token, token):
+            matched = cap
+    return matched
 
 
 def subject(subject_id: str, attributes: Mapping[str, Any] | None = None, authenticated: bool = True) -> Subject:
@@ -6176,6 +8222,19 @@ def in_memory_receipts() -> MemoryReceiptSink:
     return MemoryReceiptSink()
 
 
+_BUILTIN_SECRET_REGEXES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bsk-[a-zA-Z0-9_-]{16,}\b"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[a-zA-Z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[a-zA-Z0-9_]{20,}\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\beyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b"),
+    re.compile(r"-----BEGIN (?:[A-Z ]* )?PRIVATE KEY-----"),
+    re.compile(r"\bxox[baprs]-[a-zA-Z0-9-]{10,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b", re.IGNORECASE),
+)
+
+
 class _ConditionsNamespace:
     @staticmethod
     def subject_is(subject_id: str) -> Condition:
@@ -6208,7 +8267,7 @@ class _ConditionsNamespace:
             requested = req.context.get("fields")
             if requested is None and req.scope is not None:
                 requested = req.scope.get("fields")
-            return isinstance(requested, list) and all(str(f) in allowed for f in requested)
+            return isinstance(requested, list) and len(requested) > 0 and all(isinstance(f, str) and f in allowed for f in requested)
 
         return _check
 
@@ -6281,8 +8340,11 @@ class _ConditionsNamespace:
                 serialized = json.dumps(
                     {"proposedInput": req.proposed_input, "context": req.context},
                     default=lambda v: str(v.value) if isinstance(v, BigIntValue) else str(v),
-                ).lower()
-                return all(pat not in serialized for pat in lowered)
+                )
+                if any(regex.search(serialized) for regex in _BUILTIN_SECRET_REGEXES):
+                    return False
+                lower = serialized.lower()
+                return all(pat not in lower for pat in lowered)
             except Exception:
                 return False
 
@@ -6371,12 +8433,11 @@ class MCPPrompt:
 
 
 def _sanitize_mcp_context(raw: Any) -> RequestContext:
-    out: RequestContext = {}
+    # Default to server-controlled 'mcp' channel; never trust wire-supplied channel for actionToken audience.
+    out: RequestContext = {"channel": "mcp"}
     if isinstance(raw, Mapping):
         if isinstance(raw.get("purpose"), str):
             out["purpose"] = raw["purpose"]
-        if isinstance(raw.get("channel"), str):
-            out["channel"] = raw["channel"]
     return out
 
 
@@ -6493,16 +8554,17 @@ class MCPServer:
                 if self._resolve_scope is not None
                 else None
             )
-            now = _utc_now()
-            session = {
-                "id": str(uuid.uuid4()),
+            now = self._grantbound._now()
+            session: dict[str, Any] = {
+                "id": self._grantbound._next_nonce(),
                 "subject": subject_value.to_dict(),
                 "purpose": context.get("purpose"),
                 "transport": "stdio" if context.get("channel") == "stdio" else "streamable_http",
-                "policyVersion": self._grantbound.policy.version(),
                 "createdAt": to_iso_ms(now),
                 "expiresAt": to_iso_ms(now + timedelta(hours=24)),
             }
+            if self._expose_policy_metadata:
+                session["policyVersion"] = self._grantbound.policy.version()
 
             if method == "initialize":
                 return {
@@ -6510,7 +8572,7 @@ class MCPServer:
                     "id": req_id,
                     "result": {
                         "protocolVersion": "2025-06-18",
-                        "serverInfo": {"name": self._name, "version": "0.5.0"},
+                        "serverInfo": {"name": self._name, "version": "0.6.0"},
                         "capabilities": {
                             "resources": {"subscribe": True},
                             "tools": {"listChanged": True},
@@ -6622,21 +8684,22 @@ class MCPServer:
                     for cap in self._grantbound.list_capabilities():
                         if cap.id in seen:
                             continue
-                        if self._grantbound.is_discoverable_sync(cap, subject_value, context):
-                            tools.append(
-                                {
-                                    "name": cap.id,
-                                    "description": cap.description or f"{cap.id} ({cap.risk} risk)",
-                                    "inputSchema": cap.input_schema,
-                                    "_grantbound": {
-                                        "id": cap.id,
-                                        "operation": cap.operation,
-                                        "risk": cap.risk,
-                                        "confirmation": cap.confirmation,
-                                        "callable": False,
-                                    },
-                                }
-                            )
+                        if self._grantbound.is_discoverable_sync(cap, subject_value, context, scope):
+                            can_inspect = self._grantbound.is_inspectable_sync(cap, subject_value, context, scope)
+                            tool_entry: dict[str, Any] = {
+                                "name": cap.id,
+                                "description": cap.description or f"{cap.id} ({cap.risk} risk)",
+                                "_grantbound": {
+                                    "id": cap.id,
+                                    "operation": cap.operation,
+                                    "risk": cap.risk,
+                                    "confirmation": cap.confirmation,
+                                    "callable": False,
+                                },
+                            }
+                            if can_inspect:
+                                tool_entry["inputSchema"] = cap.input_schema
+                            tools.append(tool_entry)
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
 
             if method == "tools/prepare":
@@ -6695,9 +8758,18 @@ class MCPServer:
                     delegation=params.get("delegation"),
                 )
                 wire_receipt = _sanitize_receipt_for_wire(exec_res.receipt, self._expose_policy_metadata)
+                wire_result = exec_res.result
+                if (
+                    exec_res.receipt.status == "failed"
+                    and isinstance(wire_result, Mapping)
+                    and "error" in wire_result
+                ):
+                    wire_result = {"error": _sanitize_mcp_error(Exception(str(wire_result.get("error") or "")))}
                 structured: dict[str, Any] = {"receipt": wire_receipt}
-                if exec_res.result is not None:
-                    structured["result"] = exec_res.result
+                if wire_result is not None:
+                    structured["result"] = wire_result
+                if exec_res.provenance_tags:
+                    structured["provenanceTags"] = list(exec_res.provenance_tags)
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -6753,71 +8825,63 @@ class MCPServer:
                 if prompt is None:
                     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Prompt not found"}}
                 res_id = self._prompt_resource_id(prompt.name)
-                prompt_decision: Decision
-                if res_id is not None:
-                    sim = await self._grantbound.simulate(
-                        subject=subject_value,
-                        operation="read",
-                        resource=ResourceRef(id=res_id),
-                        scope=scope,
-                        purpose=context.get("purpose"),
-                        context=context,
-                    )
-                    prompt_decision = sim.decision
-                    if prompt_decision.effect != "allow":
-                        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": f"GB_NOT_AUTHORIZED:{prompt_decision.reason_code}"}}
-                elif self._require_explicit_prompt_policy:
-                    sim = await self._grantbound.simulate(
-                        subject=subject_value,
-                        operation="read",
-                        resource=ResourceRef(id=f"prompt:{prompt.name}"),
-                        scope=scope,
-                        purpose=context.get("purpose"),
-                        context=context,
-                    )
-                    prompt_decision = sim.decision
-                    if prompt_decision.effect != "allow":
-                        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": f"GB_NOT_AUTHORIZED:{prompt_decision.reason_code}"}}
-                elif not subject_value.authenticated:
-                    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "GB_NOT_AUTHORIZED:NO_ACCOUNT"}}
-                else:
-                    prompt_decision = Decision(
-                        request_id=str(uuid.uuid4()),
-                        effect="allow",
-                        reason_code="ALLOWED",
-                        matched_policies=[],
-                        obligations=[],
-                        policy_version=self._grantbound.policy.version(),
-                    )
-                prompt_args = params.get("arguments")
-                result = await maybe_await(prompt.get(dict(prompt_args) if isinstance(prompt_args, Mapping) else {}, subject_value))
-                cap_label = res_id or f"prompt:{prompt.name}"
-                await self._grantbound.receipts.append(
-                    Receipt(
-                        id=str(uuid.uuid4()),
-                        status="succeeded",
-                        actor=_receipt_actor(subject_value),
-                        provenance=context.get("provenance"),
-                        capability=cap_label,
-                        operation="read",
-                        resource_refs=[ResourceRef(id=cap_label)],
-                        decision=prompt_decision,
-                        created_at=to_iso_ms(_utc_now()),
-                    )
+                target_resource_id = res_id or f"prompt:{prompt.name}"
+                require_policy = bool(res_id is not None or self._require_explicit_prompt_policy)
+                wire_confirmation = _sanitize_mcp_confirmation(params.get("confirmation"))
+                confirmation = (
+                    await maybe_await(self._resolve_confirmation(dict(request), subject_value, wire_confirmation))
+                    if self._resolve_confirmation is not None
+                    else wire_confirmation
                 )
-                return {"jsonrpc": "2.0", "id": req_id, "result": result}
+                raw_rid = params.get("requestId")
+                request_id = raw_rid if isinstance(raw_rid, str) and raw_rid else None
+                prompt_args = params.get("arguments")
+                ok_prompt, prompt_outcome = await self._grantbound._execute_mcp_prompt(
+                    prompt=prompt,
+                    target_resource_id=target_resource_id,
+                    require_policy=require_policy,
+                    subject=subject_value,
+                    args=dict(prompt_args) if isinstance(prompt_args, Mapping) else {},
+                    scope=scope,
+                    context=context,
+                    confirmation=confirmation,
+                    request_id=request_id,
+                )
+                if not ok_prompt:
+                    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(prompt_outcome)}}
+                return {"jsonrpc": "2.0", "id": req_id, "result": prompt_outcome}
 
             if method == "resources/subscribe":
-                if len(self._active_subscriptions) >= MAX_MCP_SUBSCRIPTIONS:
+                subject_subs = sum(1 for entry in self._active_subscriptions.values() if entry[0] == subject_value.id)
+                if (
+                    len(self._active_subscriptions) >= MAX_MCP_SUBSCRIPTIONS
+                    or subject_subs >= MAX_MCP_SUBSCRIPTIONS_PER_SUBJECT
+                ):
                     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "GB_SUBSCRIPTION_LIMIT_REACHED"}}
                 uri = str(params.get("uri") or "")
                 resource_id = re.sub(r"^grantbound://", "", uri)
-                raw_events = params.get("events")
-                events = list(raw_events) if isinstance(raw_events, list) else ["updated"]
-                sub = await self._grantbound.subscribe(
-                    subject=subject_value, resource=resource_id, events=events, scope=scope, context=context
+                wire_confirmation = _sanitize_mcp_confirmation(params.get("confirmation"))
+                confirmation = (
+                    await maybe_await(self._resolve_confirmation(dict(request), subject_value, wire_confirmation))
+                    if self._resolve_confirmation is not None
+                    else wire_confirmation
                 )
-                sub_id = str(uuid.uuid4())
+                raw_rid = params.get("requestId")
+                request_id = raw_rid if isinstance(raw_rid, str) and raw_rid else None
+                raw_events = params.get("events")
+                events = [e for e in raw_events if isinstance(e, str)] if isinstance(raw_events, list) else ["updated"]
+                sub = await self._grantbound.subscribe(
+                    subject=subject_value,
+                    resource=resource_id,
+                    events=events,
+                    scope=scope,
+                    purpose=context.get("purpose"),
+                    delegation=params.get("delegation"),
+                    confirmation=confirmation,
+                    request_id=request_id,
+                    context=context,
+                )
+                sub_id = self._grantbound._next_nonce()
                 self._active_subscriptions[sub_id] = (subject_value.id, resource_id, sub)
 
                 def _on_ev(ev: ResourceEvent, sid: str = sub_id, rid: str = resource_id, subj_id: str = subject_value.id) -> None:

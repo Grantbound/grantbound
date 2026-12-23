@@ -26,7 +26,7 @@ export class CapabilityRegistry implements ResourceRegistry {
     this.grantbound?.register(resource);
   }
   get(id: string, version?: string): Resource | undefined {
-    const resource = this.grantbound?.getResource(id) ?? this.resources.get(id);
+    const resource = this.grantbound ? this.grantbound.getResource(id) : this.resources.get(id);
     return !resource || (version && resource.version !== version) ? undefined : resource;
   }
   list(): Resource[] {
@@ -36,11 +36,11 @@ export class CapabilityRegistry implements ResourceRegistry {
   getVersion(id: string): string | undefined { return this.get(id)?.version; }
   ref(id: string): ResourceRef { const resource = this.get(id); return { id, version: resource?.version }; }
   /** Returns resources discoverable by the given subject when bound to Grantbound; fails closed when a subject is provided without a policy engine. */
-  listDiscoverable(request?: { subject?: Subject; context?: Record<string, unknown> }): Resource[] {
+  listDiscoverable(request?: { subject?: Subject; context?: Record<string, unknown>; scope?: Scope }): Resource[] {
     const all = this.list();
     if (!request?.subject) return this.grantbound ? [] : all;
     if (!this.grantbound) return [];
-    return all.filter(resource => this.grantbound!.isDiscoverableSync(resource, request.subject!, request.context ?? {}));
+    return all.filter(resource => this.grantbound!.isDiscoverableSync(resource, request.subject!, request.context ?? {}, request.scope));
   }
   validate(id: string, input: unknown): string[] {
     const resource = this.get(id);
@@ -59,8 +59,8 @@ export class PolicyEngine {
   guardrail(policy: Omit<PolicyInput, 'priority'> & { priority?: number }): void { this.store.guardrail(policy); }
   registerSystemPolicy(policy: Policy): void { this.store.registerSystemPolicy(policy); }
   replace(policy: Policy, options?: { allowSystem?: boolean }): void { this.store.replace(policy, options); }
-  remove(id: string): boolean { return this.store.remove(id); }
-  batch(operations: readonly PolicyBatchOperation[]): void { this.store.batch(operations); }
+  remove(id: string, options?: { allowSystem?: boolean }): boolean { return this.store.remove(id, options); }
+  batch(operations: readonly PolicyBatchOperation[], options?: { allowSystem?: boolean }): void { this.store.batch(operations, options); }
   loadSnapshot(policies: readonly Policy[], options?: { replaceExisting?: boolean; minRevision?: number; allowSystem?: boolean }): void {
     this.store.loadSnapshot(policies, options);
   }

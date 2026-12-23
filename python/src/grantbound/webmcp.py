@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+import logging
 import re
 from typing import Any, Protocol, Union, runtime_checkable
 
@@ -23,6 +24,7 @@ from .runtime import (
     maybe_await,
 )
 
+logger = logging.getLogger("grantbound")
 _UNTRUSTED_SIDE_EFFECT_RE = re.compile(r"external|network|http|webhook|email|browser", re.IGNORECASE)
 
 
@@ -111,7 +113,13 @@ def _web_mcp_annotations_for(cap: AuthorizedCapability) -> WebMcpToolAnnotations
             for ob in cap.obligations
         )
     )
-    untrusted_content_hint = any(_UNTRUSTED_SIDE_EFFECT_RE.search(se) for se in cap.side_effects)
+    has_untrusted_provenance = any(
+        tag in ("untrusted_external", "external_input", "untrusted")
+        or tag.startswith("untrusted_")
+        or tag.startswith("external_")
+        for tag in (cap.provenance_tags or ())
+    )
+    untrusted_content_hint = has_untrusted_provenance or any(_UNTRUSTED_SIDE_EFFECT_RE.search(se) for se in cap.side_effects)
     return WebMcpToolAnnotations(
         read_only_hint=read_only_hint,
         consequential_hint=consequential_hint,
@@ -119,7 +127,12 @@ def _web_mcp_annotations_for(cap: AuthorizedCapability) -> WebMcpToolAnnotations
     )
 
 
-def project_to_web_mcp_tools(view: AuthorizedView, options: WebMcpBridgeOptions) -> list[WebMcpToolDescriptor]:
+def project_to_web_mcp_tools(
+    view: AuthorizedView,
+    options: WebMcpBridgeOptions,
+    *,
+    is_disposed: Callable[[], bool] | None = None,
+) -> list[WebMcpToolDescriptor]:
     base_context: RequestContext = {"channel": "webmcp", **(options.context or {})}
     descriptors: list[WebMcpToolDescriptor] = []
 
@@ -135,6 +148,8 @@ def project_to_web_mcp_tools(view: AuthorizedView, options: WebMcpBridgeOptions)
             _cap: AuthorizedCapability = cap,
             _tok_box: list[str | None] = unused_token_box,
         ) -> ExecuteWithResult:
+            if is_disposed is not None and is_disposed():
+                raise RuntimeError("GB_WEBMCP_DISPOSED")
             prepared = await options.grantbound.prepare(
                 subject=options.subject,
                 capability=_cap.id,
@@ -143,6 +158,8 @@ def project_to_web_mcp_tools(view: AuthorizedView, options: WebMcpBridgeOptions)
                 purpose=base_context.get("purpose"),
                 context=base_context,
             )
+            if is_disposed is not None and is_disposed():
+                raise RuntimeError("GB_WEBMCP_DISPOSED")
             confirmation: Confirmation | None = None
             if prepared.requires_confirmation and options.confirm_action is not None:
                 confirmation = await maybe_await(
@@ -158,6 +175,8 @@ def project_to_web_mcp_tools(view: AuthorizedView, options: WebMcpBridgeOptions)
                         }
                     )
                 )
+            if is_disposed is not None and is_disposed():
+                raise RuntimeError("GB_WEBMCP_DISPOSED")
             # Use the view's minted action_token once, then mint a fresh token via project() on subsequent calls.
             action_token = _tok_box[0]
             _tok_box[0] = None
@@ -171,6 +190,8 @@ def project_to_web_mcp_tools(view: AuthorizedView, options: WebMcpBridgeOptions)
                 )
                 matched_cap = next((c for c in refreshed.capabilities if c.id == _cap.id), None)
                 action_token = matched_cap.action_token if matched_cap is not None else None
+            if is_disposed is not None and is_disposed():
+                raise RuntimeError("GB_WEBMCP_DISPOSED")
             eff_idemp = idempotency_key
             if eff_idemp is None and isinstance(exec_options, dict):
                 eff_idemp = exec_options.get("idempotency_key", exec_options.get("idempotencyKey"))
@@ -236,9 +257,13 @@ async def bind_web_mcp_context(
             return current_view
         _clear_registered()
         current_view = next_view
-        current_tools = project_to_web_mcp_tools(current_view, options)
         controller = AbortController()
         active_controller = controller
+        current_tools = project_to_web_mcp_tools(
+            current_view,
+            options,
+            is_disposed=lambda c=controller: disposed or c.signal.aborted,
+        )
         for tool in current_tools:
             model_context.register_tool(tool, signal=controller.signal)
             active_names.append(tool.name)
@@ -259,8 +284,8 @@ async def bind_web_mcp_context(
             async def _safe_sync() -> None:
                 try:
                     await _sync()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.error("Grantbound WebMCP sync failed: %s", exc)
 
             loop.create_task(_safe_sync())
         except RuntimeError:

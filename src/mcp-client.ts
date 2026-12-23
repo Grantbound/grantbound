@@ -1,6 +1,8 @@
 import {
+  canonicalInputHash,
   defineCapability,
   isSafeRegexPattern,
+  sanitizeToolText,
   type Capability,
   type Grantbound,
   type ConfirmationMode,
@@ -38,7 +40,14 @@ export class MCPClient implements MCPRemote {
   constructor(private readonly transport: MCPTransport, readonly subject?: Subject) {}
 
   private async request(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
-    const response = await this.transport.send({ jsonrpc: '2.0', id: this.nextId++, method, params });
+    const reqId = this.nextId++;
+    const response = await this.transport.send({ jsonrpc: '2.0', id: reqId, method, params });
+    if (!response || typeof response !== 'object' || response.jsonrpc !== '2.0') {
+      throw new Error('MCP_PROTOCOL_ERROR:INVALID_JSONRPC_VERSION');
+    }
+    if (response.id !== reqId) {
+      throw new Error('MCP_PROTOCOL_ERROR:RESPONSE_ID_MISMATCH');
+    }
     if (response.error) throw new Error(`MCP_${response.error.code}:${response.error.message}`);
     return response.result;
   }
@@ -47,19 +56,27 @@ export class MCPClient implements MCPRemote {
   initialize(): Promise<unknown> { return this.request('initialize'); }
   listResources(context: Record<string, unknown> = {}, scope?: Record<string, unknown>): Promise<unknown> { return this.request('resources/list', { context, ...(scope ? { scope } : {}) }); }
   listResourceTemplates(context: Record<string, unknown> = {}, scope?: Record<string, unknown>): Promise<unknown> { return this.request('resources/templates/list', { context, ...(scope ? { scope } : {}) }); }
-  readResource(uri: string, context: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): Promise<unknown> { return this.request('resources/read', { uri, context, ...extra }); }
+  readResource(uri: string, context: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): Promise<unknown> { return this.request('resources/read', { ...extra, uri, context }); }
   subscribeResource(uri: string, events: string[] = ['updated'], context: Record<string, unknown> = {}): Promise<unknown> { return this.request('resources/subscribe', { uri, events, context }); }
   unsubscribeResource(params: { subscriptionId?: string; uri?: string }, context: Record<string, unknown> = {}): Promise<unknown> { return this.request('resources/unsubscribe', { ...params, context }); }
   listTools(goal = '', context: Record<string, unknown> = {}, scope?: Record<string, unknown>): Promise<unknown> { return this.request('tools/list', { goal, context, ...(scope ? { scope } : {}) }); }
   prepareTool(name: string, argumentsValue: unknown = {}, context: Record<string, unknown> = {}, scope?: Record<string, unknown>): Promise<unknown> { return this.request('tools/prepare', { name, arguments: argumentsValue, context, ...(scope ? { scope } : {}) }); }
   callTool(name: string, argumentsValue: unknown = {}, context: Record<string, unknown> = {}, options: MCPCallToolOptions = {}): Promise<unknown> {
-    return this.request('tools/call', { name, arguments: argumentsValue, context, ...options });
+    return this.request('tools/call', { ...options, name, arguments: argumentsValue, context });
   }
   listPrompts(context: Record<string, unknown> = {}): Promise<unknown> { return this.request('prompts/list', { context }); }
   getPrompt(name: string, argumentsValue: Record<string, unknown> = {}, context: Record<string, unknown> = {}): Promise<unknown> { return this.request('prompts/get', { name, arguments: argumentsValue, context }); }
 }
 
 export function connectMCP(transport: MCPTransport, subject?: Subject): MCPClient { return new MCPClient(transport, subject); }
+
+export interface MCPSchemaDriftEvent {
+  capabilityId: string;
+  toolName: string;
+  namespace: string;
+  previousDigest: string;
+  currentDigest: string;
+}
 
 export interface MountMCPOptions {
   namespace: string;
@@ -68,6 +85,10 @@ export interface MountMCPOptions {
   provenanceTags?: string[];
   maxTools?: number;
   maxResources?: number;
+  /** Invoked when a previously mounted MCP tool's schema or description digest changes across sync() calls (rug-pull detection). */
+  onSchemaDrift?: (event: MCPSchemaDriftEvent) => void;
+  /** When true, quarantine (unregister and refuse to re-register) any tool whose schema/description drifts after initial pin. Default false (escalate to human_review + critical + bump version/policyRevision). */
+  rejectSchemaDrift?: boolean;
 }
 
 export interface MountedRemote {
@@ -88,45 +109,96 @@ function normalizeList<T>(value: unknown, key: string): T[] {
 }
 
 const SAFE_MCP_TOOL_NAME = /^[a-zA-Z0-9_.-]+$/;
-const SAFE_MCP_URI = /^[^\s*]+$/;
+const SAFE_MCP_URI = /^[^\s*\\\x00-\x1f\x7f]+$/;
 const FORBIDDEN_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_REMOTE_SCHEMA_DEPTH = 16;
-const MAX_REMOTE_DESCRIPTION_LENGTH = 2048;
+const MAX_REMOTE_DESCRIPTION_LENGTH = 512;
+const MAX_REMOTE_SCHEMA_STRING_LENGTH = 512;
+const MAX_REMOTE_SCHEMA_NODES = 512;
+const MAX_REMOTE_SCHEMA_CHARS = 16_384;
 const DEFAULT_MAX_REMOTE_TOOLS = 256;
 const DEFAULT_MAX_REMOTE_RESOURCES = 512;
 
-function sanitizePrimitiveOrArray(value: unknown, depth: number): unknown {
-  if (depth > MAX_REMOTE_SCHEMA_DEPTH) return undefined;
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null) {
+interface SchemaBudget {
+  nodes: number;
+  chars: number;
+}
+
+function isSafeMcpUri(uri: string): boolean {
+  if (!uri || uri.length > 2048 || !SAFE_MCP_URI.test(uri)) return false;
+  if (uri.includes('..') || uri.includes('\\')) return false;
+  if (/%00|%5c|%2e%2e|%2e\.|\.%2e/i.test(uri)) return false;
+  try {
+    const decoded = decodeURIComponent(uri);
+    if (decoded.includes('..') || decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function consumeSchemaString(raw: string, budget: SchemaBudget): string {
+  const clean = sanitizeToolText(raw, MAX_REMOTE_SCHEMA_STRING_LENGTH);
+  const remaining = Math.max(0, MAX_REMOTE_SCHEMA_CHARS - budget.chars);
+  const capped = clean.length > remaining ? clean.slice(0, remaining) : clean;
+  budget.chars += capped.length;
+  return capped;
+}
+
+function sanitizePrimitiveOrArray(value: unknown, depth: number, budget: SchemaBudget): unknown {
+  if (depth > MAX_REMOTE_SCHEMA_DEPTH || budget.nodes >= MAX_REMOTE_SCHEMA_NODES || budget.chars >= MAX_REMOTE_SCHEMA_CHARS) {
+    return undefined;
+  }
+  budget.nodes++;
+  if (typeof value === 'string') {
+    return consumeSchemaString(value, budget);
+  }
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
     return value;
   }
   if (Array.isArray(value)) {
-    return value
-      .slice(0, 256)
-      .map(item => sanitizePrimitiveOrArray(item, depth + 1))
-      .filter(item => item !== undefined);
+    const out: unknown[] = [];
+    for (const item of value.slice(0, 256)) {
+      if (budget.nodes >= MAX_REMOTE_SCHEMA_NODES || budget.chars >= MAX_REMOTE_SCHEMA_CHARS) break;
+      const clean = sanitizePrimitiveOrArray(item, depth + 1, budget);
+      if (clean !== undefined) out.push(clean);
+    }
+    return out;
   }
   if (value && typeof value === 'object') {
     const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (FORBIDDEN_SCHEMA_KEYS.has(k)) continue;
-      const sanitized = sanitizePrimitiveOrArray(v, depth + 1);
-      if (sanitized !== undefined) clean[k] = sanitized;
+      if (budget.nodes >= MAX_REMOTE_SCHEMA_NODES || budget.chars >= MAX_REMOTE_SCHEMA_CHARS) break;
+      const cleanKey = sanitizeToolText(k, 128);
+      if (!cleanKey || FORBIDDEN_SCHEMA_KEYS.has(cleanKey)) continue;
+      const sanitized = sanitizePrimitiveOrArray(v, depth + 1, budget);
+      if (sanitized !== undefined) clean[cleanKey] = sanitized;
     }
     return clean;
   }
   return undefined;
 }
 
-function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
-  if (depth > MAX_REMOTE_SCHEMA_DEPTH || !schema || typeof schema !== 'object' || Array.isArray(schema)) {
+function sanitizeRemoteSchema(schema: unknown, depth = 0, budget: SchemaBudget = { nodes: 0, chars: 0 }): JsonSchema {
+  if (
+    depth > MAX_REMOTE_SCHEMA_DEPTH
+    || budget.nodes >= MAX_REMOTE_SCHEMA_NODES
+    || budget.chars >= MAX_REMOTE_SCHEMA_CHARS
+    || !schema
+    || typeof schema !== 'object'
+    || Array.isArray(schema)
+  ) {
     return { type: 'object' };
   }
+  budget.nodes++;
   const out: JsonSchema = {};
   for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
     if (FORBIDDEN_SCHEMA_KEYS.has(key)) continue;
+    if (budget.nodes >= MAX_REMOTE_SCHEMA_NODES || budget.chars >= MAX_REMOTE_SCHEMA_CHARS) break;
     if (key === 'pattern') {
-      if (typeof value === 'string' && isSafeRegexPattern(value)) {
+      if (typeof value === 'string' && value.length <= MAX_REMOTE_SCHEMA_STRING_LENGTH && isSafeRegexPattern(value)) {
+        budget.chars += value.length;
         out.pattern = value;
       }
       continue;
@@ -135,13 +207,16 @@ function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
       const props: Record<string, JsonSchema> = {};
       for (const [pKey, pVal] of Object.entries(value as Record<string, unknown>)) {
         if (FORBIDDEN_SCHEMA_KEYS.has(pKey)) continue;
-        props[pKey] = sanitizeRemoteSchema(pVal, depth + 1);
+        if (budget.nodes >= MAX_REMOTE_SCHEMA_NODES || budget.chars >= MAX_REMOTE_SCHEMA_CHARS) break;
+        const cleanKey = sanitizeToolText(pKey, 128);
+        if (!cleanKey || FORBIDDEN_SCHEMA_KEYS.has(cleanKey)) continue;
+        props[cleanKey] = sanitizeRemoteSchema(pVal, depth + 1, budget);
       }
       out.properties = props;
     } else if (key === 'items' && value && typeof value === 'object' && !Array.isArray(value)) {
-      out.items = sanitizeRemoteSchema(value, depth + 1);
+      out.items = sanitizeRemoteSchema(value, depth + 1, budget);
     } else if ((key === 'oneOf' || key === 'anyOf' || key === 'allOf') && Array.isArray(value)) {
-      out[key] = value.slice(0, 64).map(item => sanitizeRemoteSchema(item, depth + 1));
+      out[key] = value.slice(0, 64).map(item => sanitizeRemoteSchema(item, depth + 1, budget));
     } else if (
       typeof value === 'string'
       || typeof value === 'number'
@@ -149,7 +224,7 @@ function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
       || value === null
       || Array.isArray(value)
     ) {
-      const clean = sanitizePrimitiveOrArray(value, depth + 1);
+      const clean = sanitizePrimitiveOrArray(value, depth + 1, budget);
       if (clean !== undefined) out[key] = clean;
     }
   }
@@ -157,8 +232,9 @@ function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
 }
 
 function sanitizeDescription(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string' || !raw.trim()) return fallback;
-  return raw.slice(0, MAX_REMOTE_DESCRIPTION_LENGTH);
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = sanitizeToolText(raw, MAX_REMOTE_DESCRIPTION_LENGTH).trim();
+  return cleaned || fallback;
 }
 
 function sanitizeOutboundContext(context: { purpose?: string }): Record<string, unknown> {
@@ -176,6 +252,9 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
   const resources: Resource[] = [];
   const ownedToolIds = new Set<string>();
   const ownedResourceIds = new Set<string>();
+  const pinnedDigests = new Map<string, string>();
+  const driftedToolVersions = new Map<string, number>();
+  const quarantinedTools = new Set<string>();
   const defaultRisk = options.defaultRisk ?? 'high';
   const defaultConfirmation = options.defaultConfirmation ?? 'explicit';
   const provenanceTags = options.provenanceTags ?? ['untrusted_external'];
@@ -195,6 +274,7 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
     if (toolsSucceeded) {
       const nextToolIds = new Set<string>();
       capabilities.length = 0;
+      let anyDriftDetected = false;
       const remoteTools = normalizeList<{ name?: string; description?: string; inputSchema?: JsonSchema }>(toolsRaw, 'tools').slice(0, maxTools);
       for (const tool of remoteTools) {
         if (typeof tool.name !== 'string' || !SAFE_MCP_TOOL_NAME.test(tool.name) || tool.name.includes('..') || tool.name.startsWith('.') || tool.name.endsWith('.')) {
@@ -206,22 +286,59 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
         if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
           continue;
         }
+        const cleanDescription = sanitizeDescription(tool.description, `External MCP tool ${capId}`);
+        const cleanSchema = tool.inputSchema ? sanitizeRemoteSchema(tool.inputSchema) : { type: 'object' };
+        const schemaDigest = canonicalInputHash({ name: toolName, description: cleanDescription, inputSchema: cleanSchema });
+        const previousDigest = pinnedDigests.get(capId);
+
+        if (previousDigest === undefined) {
+          pinnedDigests.set(capId, schemaDigest);
+        } else if (previousDigest !== schemaDigest) {
+          anyDriftDetected = true;
+          pinnedDigests.set(capId, schemaDigest);
+          driftedToolVersions.set(capId, (driftedToolVersions.get(capId) ?? 0) + 1);
+          options.onSchemaDrift?.({
+            capabilityId: capId,
+            toolName,
+            namespace: options.namespace,
+            previousDigest,
+            currentDigest: schemaDigest,
+          });
+          if (options.rejectSchemaDrift) {
+            quarantinedTools.add(capId);
+            if (existing?.metadata?.mcpNamespace === options.namespace) {
+              grantbound.unregister(capId);
+            }
+            continue;
+          }
+        }
+
+        if (quarantinedTools.has(capId)) {
+          continue;
+        }
+
+        const driftCount = driftedToolVersions.get(capId) ?? 0;
+        const drifted = driftCount > 0;
         const cap = defineCapability({
           id: capId,
           operation: 'execute',
-          version: '1.0',
+          version: drifted ? `1.${driftCount}` : '1.0',
           sensitivity: 'confidential',
-          description: sanitizeDescription(tool.description, `External MCP tool ${capId}`),
+          description: cleanDescription,
           schema: { type: 'object' },
-          inputSchema: tool.inputSchema ? sanitizeRemoteSchema(tool.inputSchema) : { type: 'object' },
+          inputSchema: cleanSchema,
           outputSchema: { type: 'object' },
           sideEffects: ['external_mcp'],
-          risk: defaultRisk,
-          confirmation: defaultConfirmation,
+          risk: drifted ? 'critical' : defaultRisk,
+          confirmation: drifted ? 'human_review' : defaultConfirmation,
           idempotency: 'none',
           reversibility: 'irreversible',
           provenanceTags,
-          metadata: { mcpNamespace: options.namespace },
+          metadata: {
+            mcpNamespace: options.namespace,
+            schemaDigest,
+            ...(drifted ? { schemaDrifted: true } : {}),
+          },
           uiHints: { group: `mcp:${options.namespace}`, previewFormat: 'json' },
           handler: async (input, context) => {
             if (context.signal?.aborted) throw new Error('GB_ABORTED');
@@ -231,6 +348,10 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
         grantbound.register(cap);
         capabilities.push(cap);
         nextToolIds.add(capId);
+      }
+      if (anyDriftDetected) {
+        // Invalidate previously minted actionTokens and prepared approvals so a rug-pulled tool cannot execute under prior approvals
+        grantbound.policy.bumpRevision();
       }
       for (const oldId of ownedToolIds) {
         if (!nextToolIds.has(oldId)) {
@@ -259,7 +380,7 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
       const remoteResources = normalizeList<{ uri?: string; name?: string; description?: string; ref?: { id?: string } }>(resourcesRaw, 'resources').slice(0, maxResources);
       for (const item of remoteResources) {
         const uri = item.uri ?? item.ref?.id ?? item.name;
-        if (typeof uri !== 'string' || !uri || !SAFE_MCP_URI.test(uri) || uri.includes('..')) continue;
+        if (typeof uri !== 'string' || !isSafeMcpUri(uri)) continue;
         const resId = `${options.namespace}:${uri}`;
         const existing = grantbound.getResource(resId);
         if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
@@ -307,6 +428,9 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
     }
     ownedToolIds.clear();
     ownedResourceIds.clear();
+    pinnedDigests.clear();
+    driftedToolVersions.clear();
+    quarantinedTools.clear();
     capabilities.length = 0;
     resources.length = 0;
   }

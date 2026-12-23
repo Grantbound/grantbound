@@ -48,6 +48,7 @@ create table if not exists gb_policies (
   principal jsonb not null,
   operation jsonb not null,
   resource_id text not null,
+  resource_json jsonb,
   scope jsonb,
   conditions jsonb not null default '[]'::jsonb,
   obligations jsonb not null default '[]'::jsonb,
@@ -76,6 +77,7 @@ create table if not exists gb_delegation_grants (
   scope jsonb,
   purpose text,
   obligations jsonb,
+  provenance_json jsonb,
   issued_at timestamptz not null default now(),
   expires_at timestamptz not null,
   revoked_at timestamptz,
@@ -105,6 +107,16 @@ create index if not exists gb_prepared_expires
 create index if not exists gb_prepared_input_hash
   on gb_prepared_actions (input_hash);
 
+create table if not exists gb_consumed_confirmations (
+  token_key text primary key,
+  kind text not null,
+  consumed_at timestamptz not null default now(),
+  expires_at timestamptz
+);
+
+create index if not exists gb_consumed_confirmations_expires
+  on gb_consumed_confirmations (expires_at);
+
 create table if not exists gb_receipts (
   id text primary key,
   request_id text not null,
@@ -127,6 +139,7 @@ create table if not exists gb_receipts (
   scrubbed boolean not null default false,
   seq integer,
   prev_hash text,
+  content_hash text,
   event_hash text,
   signature text,
   created_at timestamptz not null
@@ -135,6 +148,7 @@ create table if not exists gb_receipts (
 create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
 create index if not exists gb_receipts_capability_time on gb_receipts(capability_id, created_at desc);
 create index if not exists gb_receipts_request on gb_receipts(request_id);
+create unique index if not exists gb_receipts_seq_unique on gb_receipts(seq) where seq is not null;
 
 create table if not exists gb_policy_revisions (
   singleton boolean primary key default true check (singleton),

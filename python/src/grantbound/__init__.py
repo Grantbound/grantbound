@@ -1,4 +1,4 @@
-"""Grantbound Python Core SDK (full parity with @grantbound/core 0.5.0)."""
+"""Grantbound Python Core SDK (full parity with @grantbound/core 0.6.0)."""
 
 from .adapters import (
     AgentAction,
@@ -29,6 +29,7 @@ from .components import (
 from .mcp_client import (
     MCPClient,
     MCPRemote,
+    MCPSchemaDriftEvent,
     MCPTransport,
     MountedRemote,
     connect_mcp,
@@ -110,6 +111,7 @@ from .runtime import (
     SimulateResult,
     Subject,
     Subscription,
+    TaintTracker,
     TimeWindow,
     UiHints,
     ViewInvalidationEvent,
@@ -119,6 +121,7 @@ from .runtime import (
     canonical_json,
     canonicalize,
     capability,
+    compute_receipt_content_hash,
     compute_receipt_hash,
     conditions,
     create_grantbound,
@@ -142,6 +145,7 @@ from .runtime import (
     require_confirmation,
     require_human_review,
     resource,
+    sanitize_tool_text,
     scrub_receipts_for_resource,
     strip_receipt_content,
     subject,
@@ -149,6 +153,7 @@ from .runtime import (
     validate_schema,
     verify_action_token,
     verify_receipt_chain,
+    wrap_untrusted_data,
     write_receipt,
 )
 from .webmcp import (
@@ -162,7 +167,7 @@ from .webmcp import (
     project_to_web_mcp_tools,
 )
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "__version__",
@@ -218,6 +223,7 @@ __all__ = [
     "SimulateResult",
     "Subject",
     "Subscription",
+    "TaintTracker",
     "TimeWindow",
     "UiHints",
     "ViewInvalidationEvent",
@@ -227,6 +233,7 @@ __all__ = [
     "canonical_json",
     "canonicalize",
     "capability",
+    "compute_receipt_content_hash",
     "compute_receipt_hash",
     "conditions",
     "create_grantbound",
@@ -250,6 +257,7 @@ __all__ = [
     "require_confirmation",
     "require_human_review",
     "resource",
+    "sanitize_tool_text",
     "scrub_receipts_for_resource",
     "strip_receipt_content",
     "subject",
@@ -257,6 +265,7 @@ __all__ = [
     "validate_schema",
     "verify_action_token",
     "verify_receipt_chain",
+    "wrap_untrusted_data",
     "write_receipt",
     # persistence
     "GRANTBOUND_POSTGRES_SCHEMA",
@@ -297,6 +306,7 @@ __all__ = [
     # mcp_client
     "MCPClient",
     "MCPRemote",
+    "MCPSchemaDriftEvent",
     "MCPTransport",
     "MountedRemote",
     "connect_mcp",

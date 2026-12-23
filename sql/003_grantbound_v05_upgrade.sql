@@ -45,3 +45,4 @@ alter table if exists gb_receipts add column if not exists seq integer;
 alter table if exists gb_receipts add column if not exists prev_hash text;
 alter table if exists gb_receipts add column if not exists event_hash text;
 alter table if exists gb_receipts add column if not exists signature text;
+create unique index if not exists gb_receipts_seq_unique on gb_receipts(seq) where seq is not null;

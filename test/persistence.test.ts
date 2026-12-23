@@ -99,18 +99,25 @@ test('sqlite persistence: delegation grant, list, and revoke', async () => {
   close();
 });
 
-test('sqlite persistence: prepared action upsert + lookup', async () => {
+test('sqlite persistence: prepared action insert, default input redaction, and conflict rejection', async () => {
   const { p, close } = setup();
   await p.savePreparedAction({ requestId: 'req1', subjectId: 'agent:coder', capabilityId: 'mail.send', inputHash: 'h1', input: { to: 'x' }, decision: { effect: 'allow' }, policyVersion: 'policy-0' });
   let action = await p.preparedAction('req1');
   assert.ok(action);
   assert.equal(action?.inputHash, 'h1');
-  assert.deepEqual(action?.input, { to: 'x' });
+  // H-6: raw unredacted inputs are not persisted by default
+  assert.deepEqual(action?.input, {});
 
-  await p.savePreparedAction({ requestId: 'req1', subjectId: 'agent:coder', capabilityId: 'mail.send', inputHash: 'h2', input: { to: 'y' }, decision: { effect: 'allow' }, policyVersion: 'policy-0' });
+  // Idempotent re-save with identical hash succeeds
+  await p.savePreparedAction({ requestId: 'req1', subjectId: 'agent:coder', capabilityId: 'mail.send', inputHash: 'h1', input: { to: 'x' }, decision: { effect: 'allow' }, policyVersion: 'policy-0' });
+
+  // H-6: conflicting request_id overwrite with different inputHash is rejected
+  await assert.rejects(
+    () => p.savePreparedAction({ requestId: 'req1', subjectId: 'agent:coder', capabilityId: 'mail.send', inputHash: 'h2', input: { to: 'y' }, decision: { effect: 'allow' }, policyVersion: 'policy-0' }),
+    /GB_PREPARED_ACTION_CONFLICT/,
+  );
   action = await p.preparedAction('req1');
-  assert.equal(action?.inputHash, 'h2');
-  assert.deepEqual(action?.input, { to: 'y' });
+  assert.equal(action?.inputHash, 'h1');
 
   assert.equal(await p.preparedAction('missing'), undefined);
   close();

@@ -567,7 +567,7 @@ test('GB-C3: delegation inherits delegator obligations, re-evaluates root delega
   const delegatedView = await gb.project({ subject: sub, context: {} });
   assert.ok(delegatedView.resources[0]?.fields?.some(f => f.path === 'ssn' && f.readable === false));
 
-  // Delegator with human_review obligation delegates execute -> delegated execute still requires human_review
+  // Delegator with human_review obligation delegates execute -> delegate itself enforces human_review AND delegated execute requires human_review
   gb.policy.allow({
     id: 'owner-wire',
     principal: { id: owner.id },
@@ -576,7 +576,24 @@ test('GB-C3: delegation inherits delegator obligations, re-evaluates root delega
     obligations: [requireHumanReview()],
     priority: 10,
   });
-  await gb.delegate({ from: owner, to: sub, capability: 'bank.wire', operations: ['execute'], expiresInMs: 60_000 });
+  await assert.rejects(
+    () => gb.delegate({ from: owner, to: sub, capability: 'bank.wire', operations: ['execute'], expiresInMs: 60_000 }),
+    /CONFIRMATION_REQUIRED/,
+  );
+  const delHash = gb.confirmationHash(
+    'bank.wire',
+    { to: sub.id, capability: 'bank.wire', operations: ['execute'], maxDepth: 0 },
+    'delegate',
+    { subjectId: owner.id },
+  );
+  await gb.delegate({
+    from: owner,
+    to: sub,
+    capability: 'bank.wire',
+    operations: ['execute'],
+    expiresInMs: 60_000,
+    confirmation: { inputHash: delHash, confirmedBy: owner.id },
+  });
   const unconfirmed = await gb.execute({ subject: sub, capability: 'bank.wire', input: {}, context: {} });
   assert.equal(unconfirmed.status, 'denied');
   assert.equal(unconfirmed.decision.reasonCode, 'CONFIRMATION_REQUIRED');
@@ -779,7 +796,7 @@ test('GB-H2/H6/H7: SQLite persistence rejects function conditions, fails closed 
   assert.equal(svcGrant?.from.type, 'service');
   assert.equal(svcGrant?.to.type, 'group');
 
-  // Expired prepared action filtered out; atomic consumePreparedAction succeeds only once
+  // H-1: Expired prepared action row is returned (so runtime detects expiry as PREPARED_DECISION_STALE) while consumePreparedAction refuses it
   await p.savePreparedAction({
     requestId: 'req-exp',
     subjectId: 'user:alice',
@@ -790,7 +807,10 @@ test('GB-H2/H6/H7: SQLite persistence rejects function conditions, fails closed 
     policyVersion: 'policy-0',
     expiresAt: new Date(Date.now() - 10_000).toISOString(),
   });
-  assert.equal(await p.preparedAction('req-exp'), undefined);
+  const expRow = await p.preparedAction('req-exp');
+  assert.ok(expRow);
+  assert.ok(expRow.expiresAt && Date.parse(expRow.expiresAt) < Date.now());
+  assert.equal(await p.consumePreparedAction('req-exp'), false);
 
   await p.savePreparedAction({
     requestId: 'req-live',

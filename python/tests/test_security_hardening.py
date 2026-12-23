@@ -643,7 +643,22 @@ def test_gb_c3_delegation_inherits_obligations_reevaluates_root_and_defaults_str
             obligations=[require_human_review()],
             priority=10,
         )
-        await gb.delegate(from_subject=owner, to_subject=sub, capability="bank.wire", operations=["execute"], expires_in_ms=60_000)
+        with pytest.raises(PermissionError, match="CONFIRMATION_REQUIRED"):
+            await gb.delegate(from_subject=owner, to_subject=sub, capability="bank.wire", operations=["execute"], expires_in_ms=60_000)
+        del_hash = gb.confirmation_hash(
+            "bank.wire",
+            {"to": sub.id, "capability": "bank.wire", "operations": ["execute"], "maxDepth": 0},
+            "delegate",
+            subject_id=owner.id,
+        )
+        await gb.delegate(
+            from_subject=owner,
+            to_subject=sub,
+            capability="bank.wire",
+            operations=["execute"],
+            expires_in_ms=60_000,
+            confirmation=Confirmation(input_hash=del_hash, confirmed_by=owner.id),
+        )
         unconfirmed = await gb.execute(subject=sub, capability="bank.wire", input={}, context={})
         assert unconfirmed.status == "denied"
         assert unconfirmed.decision.reason_code == "CONFIRMATION_REQUIRED"
@@ -846,7 +861,11 @@ def test_gb_h2_h6_h7_sqlite_persistence_hardening():
                     "expiresAt": to_iso_ms(datetime.now(timezone.utc) - timedelta(seconds=10)),
                 }
             )
-            assert await p.prepared_action("req-exp") is None
+            # H-1: Expired prepared rows remain visible to runtime so stale requestIds fail closed as PREPARED_DECISION_STALE,
+            # while consume_prepared_action atomically rejects expired rows.
+            exp_row = await p.prepared_action("req-exp")
+            assert exp_row is not None
+            assert await p.consume_prepared_action("req-exp") is False
 
             await p.save_prepared_action(
                 {

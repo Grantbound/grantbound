@@ -849,9 +849,23 @@ def test_wave1_hydrate_reconciles_deletions_unregister_persists_mcp_resources_pr
         )
         assert "error" not in read_res
 
-        await server.handle(
+        unconfirmed_sub = await server.handle(
             {"jsonrpc": "2.0", "id": 3, "method": "resources/subscribe", "params": {"uri": "grantbound://feed.items"}}
         )
+        assert "CONFIRMATION_REQUIRED" in unconfirmed_sub.get("error", {}).get("message", "")
+        sub_hash = gb2.confirmation_hash("feed.items", {"events": ["updated"]}, "read", subject_id=alice.id)
+        confirmed_sub = await server.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "resources/subscribe",
+                "params": {
+                    "uri": "grantbound://feed.items",
+                    "confirmation": {"inputHash": sub_hash, "confirmedBy": alice.id},
+                },
+            }
+        )
+        assert "error" not in confirmed_sub
         gb2.publish(ResourceEvent(resource=ResourceRef(id="feed.items"), type="updated", data={"id": "f2"}))
         assert len(events) == 1
 

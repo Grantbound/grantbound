@@ -171,8 +171,8 @@ test('Wave 1: prepareRead + read confirmation replay, unprepared confirmation si
     /PREPARED_DECISION_STALE/,
   );
 
-  // Unprepared confirmation hash is also single-use
-  const rawHash = gb.confirmationHash('vault.secrets', { query: undefined, fields: undefined, scope: undefined }, 'read', { subjectId: alice.id });
+  // Unprepared confirmation hash is also single-use (readInput omits undefined keys, matching Python parity)
+  const rawHash = gb.confirmationHash('vault.secrets', {}, 'read', { subjectId: alice.id });
   const r1 = await gb.read({
     subject: alice, resource: 'vault.secrets', context: {},
     confirmation: { inputHash: rawHash, confirmedBy: alice.id },
@@ -536,7 +536,14 @@ test('Wave 1: hydrate() reconciles deletions, unregister() persists, MCP server 
   });
   assert.ok(!readRes.error);
 
-  await server.handle({ jsonrpc: '2.0', id: 3, method: 'resources/subscribe', params: { uri: 'grantbound://feed.items' } });
+  const unconfirmedSub = await server.handle({ jsonrpc: '2.0', id: 3, method: 'resources/subscribe', params: { uri: 'grantbound://feed.items' } });
+  assert.ok(unconfirmedSub.error?.message.includes('CONFIRMATION_REQUIRED'));
+  const subHash = gb2.confirmationHash('feed.items', { events: ['updated'] }, 'read', { subjectId: alice.id });
+  const confirmedSub = await server.handle({
+    jsonrpc: '2.0', id: 30, method: 'resources/subscribe',
+    params: { uri: 'grantbound://feed.items', confirmation: { inputHash: subHash, confirmedBy: alice.id } },
+  });
+  assert.ok(!confirmedSub.error);
   gb2.publish({ resource: { id: 'feed.items' }, type: 'updated', data: { id: 'f2' } });
   assert.equal(events.length, 1);
 

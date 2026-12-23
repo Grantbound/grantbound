@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+import pytest
 
 from grantbound import (
     GRANTBOUND_SQLITE_SCHEMA,
@@ -166,22 +167,25 @@ def test_sqlite_prepared_action_upsert_and_lookup():
             action = await p.prepared_action("req1")
             assert action is not None
             assert action["inputHash"] == "h1"
-            assert action["input"] == {"to": "x"}
+            # H-6: Raw unredacted input is NOT persisted by default (redacted to {})
+            assert action["input"] == {}
 
-            await p.save_prepared_action(
-                {
-                    "requestId": "req1",
-                    "subjectId": "agent:coder",
-                    "capabilityId": "mail.send",
-                    "inputHash": "h2",
-                    "input": {"to": "y"},
-                    "decision": {"effect": "allow"},
-                    "policyVersion": "policy-0",
-                }
-            )
+            # H-6: Overwriting an existing request_id with a different hash is rejected
+            with pytest.raises(ValueError, match="GB_PREPARED_ACTION_CONFLICT"):
+                await p.save_prepared_action(
+                    {
+                        "requestId": "req1",
+                        "subjectId": "agent:coder",
+                        "capabilityId": "mail.send",
+                        "inputHash": "h2",
+                        "input": {"to": "y"},
+                        "decision": {"effect": "allow"},
+                        "policyVersion": "policy-0",
+                    }
+                )
             action = await p.prepared_action("req1")
-            assert action["inputHash"] == "h2"
-            assert action["input"] == {"to": "y"}
+            assert action is not None
+            assert action["inputHash"] == "h1"
             assert await p.prepared_action("missing") is None
         finally:
             handle.close()

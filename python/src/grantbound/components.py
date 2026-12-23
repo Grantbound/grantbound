@@ -65,6 +65,7 @@ class CapabilityRegistry:
         *,
         subject: Subject | None = None,
         context: RequestContext | None = None,
+        scope: Scope | None = None,
     ) -> list[Resource]:
         all_resources = self.list()
         if subject is None:
@@ -72,7 +73,7 @@ class CapabilityRegistry:
         if self._grantbound is None:
             return []
         ctx = dict(context or {})
-        return [res for res in all_resources if self._grantbound.is_discoverable_sync(res, subject, ctx)]
+        return [res for res in all_resources if self._grantbound.is_discoverable_sync(res, subject, ctx, scope)]
 
     def validate(self, resource_id: str, input_value: Any) -> list[str]:
         res = self.get(resource_id)
@@ -101,11 +102,11 @@ class PolicyEngine:
     def replace(self, policy: Policy | Mapping[str, Any], *, allow_system: bool = False) -> None:
         self._store.replace(policy, allow_system=allow_system)
 
-    def remove(self, policy_id: str) -> bool:
-        return self._store.remove(policy_id)
+    def remove(self, policy_id: str, *, allow_system: bool = False) -> bool:
+        return self._store.remove(policy_id, allow_system=allow_system)
 
-    def batch(self, operations: Sequence[Mapping[str, Any]]) -> None:
-        self._store.batch(operations)
+    def batch(self, operations: Sequence[Mapping[str, Any]], *, allow_system: bool = False) -> None:
+        self._store.batch(operations, allow_system=allow_system)
 
     def load_snapshot(
         self,
@@ -113,7 +114,7 @@ class PolicyEngine:
         *,
         replace_existing: bool = False,
         min_revision: int | None = None,
-        allow_system: bool = True,
+        allow_system: bool = False,
     ) -> None:
         self._store.load_snapshot(
             policies,

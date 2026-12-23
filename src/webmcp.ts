@@ -66,12 +66,18 @@ function webMcpAnnotationsFor(cap: AuthorizedCapability): WebMcpToolAnnotations 
     || cap.risk === 'high'
     || cap.risk === 'critical'
     || cap.obligations.some(o => o.type === 'human_review' || (o.type === 'require_confirmation' && o.mode !== 'none'));
-  const untrustedContentHint = cap.sideEffects.some(se => /external|network|http|webhook|email|browser/i.test(se));
+  const hasUntrustedProvenance = (cap.provenanceTags ?? []).some(
+    tag => tag === 'untrusted_external' || tag === 'external_input' || tag === 'untrusted' || tag.startsWith('untrusted_') || tag.startsWith('external_'),
+  );
+  const untrustedContentHint = hasUntrustedProvenance || cap.sideEffects.some(se => /external|network|http|webhook|email|browser/i.test(se));
   return { readOnlyHint, consequentialHint, untrustedContentHint };
 }
 
 /** Project a Grantbound AuthorizedView into zero-dependency WebMCP tool descriptors. */
-export function projectToWebMcpTools(view: AuthorizedView, options: WebMcpBridgeOptions): WebMcpToolDescriptor[] {
+export function projectToWebMcpTools(
+  view: AuthorizedView,
+  options: WebMcpBridgeOptions & { isDisposed?: () => boolean },
+): WebMcpToolDescriptor[] {
   const baseContext: RequestContext = { channel: 'webmcp', ...(options.context ?? {}) };
   return view.capabilities.map(cap => {
     let unusedToken: string | undefined = cap.actionToken;
@@ -84,7 +90,10 @@ export function projectToWebMcpTools(view: AuthorizedView, options: WebMcpBridge
         input: Record<string, unknown>,
         client?: WebMcpExecutionClient,
         execOptions?: { idempotencyKey?: string },
-      ): Promise<{ receipt: Receipt; result?: unknown }> {
+      ): Promise<{ receipt: Receipt; result?: unknown; provenanceTags: string[] }> {
+        if (options.isDisposed?.()) {
+          throw new Error('GB_WEBMCP_DISPOSED');
+        }
         const prepared = await options.grantbound.prepare({
           subject: options.subject,
           capability: cap.id,
@@ -93,6 +102,9 @@ export function projectToWebMcpTools(view: AuthorizedView, options: WebMcpBridge
           purpose: baseContext.purpose,
           context: baseContext,
         });
+        if (options.isDisposed?.()) {
+          throw new Error('GB_WEBMCP_DISPOSED');
+        }
         let confirmation: Confirmation | undefined;
         if (prepared.requiresConfirmation && options.confirmAction) {
           confirmation = await options.confirmAction({
@@ -102,6 +114,9 @@ export function projectToWebMcpTools(view: AuthorizedView, options: WebMcpBridge
             requestId: prepared.request.requestId!,
             client,
           });
+        }
+        if (options.isDisposed?.()) {
+          throw new Error('GB_WEBMCP_DISPOSED');
         }
         // Use the view's minted actionToken once, then mint a fresh token via project() on subsequent calls so repeat invocations succeed.
         let actionToken = unusedToken;
@@ -115,6 +130,9 @@ export function projectToWebMcpTools(view: AuthorizedView, options: WebMcpBridge
             issueTokens: true,
           });
           actionToken = refreshed.capabilities.find(c => c.id === cap.id)?.actionToken;
+        }
+        if (options.isDisposed?.()) {
+          throw new Error('GB_WEBMCP_DISPOSED');
         }
         return options.grantbound.executeWithResult({
           requestId: prepared.request.requestId,
@@ -174,9 +192,12 @@ export async function bindWebMcpContext(
     if (disposed) return currentView;
     clearRegistered();
     currentView = nextView;
-    currentTools = projectToWebMcpTools(currentView, options);
     const controller = new AbortController();
     activeController = controller;
+    currentTools = projectToWebMcpTools(currentView, {
+      ...options,
+      isDisposed: () => disposed || controller.signal.aborted,
+    });
     for (const tool of currentTools) {
       modelContext.registerTool(tool, { signal: controller.signal });
       activeNames.push(tool.name);
