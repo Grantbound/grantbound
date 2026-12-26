@@ -1,0 +1,1164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>jshearin01/jstack : Factory Cockpit</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+:root {
+  --bg: #f6f6f3; --surface: #ffffff; --surface-2: #efefea; --canvas: #fafaf7;
+  --text: #181816; --muted: #5a5a54; --faint: #84847c;
+  --border: #e0e0d8; --border-strong: #c4c4bb;
+  --accent: #1d5bbf; --accent-soft: #e8f0fc;
+  --good: #1a6b3a; --good-soft: #e6f4eb;
+  --warn: #945c00; --warn-soft: #fcf3da;
+  --bad: #a62b17; --bad-soft: #fceae6;
+  --purple: #6b3fa0; --purple-soft: #f2ecfa;
+  --teal: #0e6f78; --teal-soft: #e4f4f6;
+  --code-bg: #f1f1ec;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #10100f; --surface: #181816; --surface-2: #22221f; --canvas: #141412;
+  --text: #ecece8; --muted: #a6a69e; --faint: #7d7d76;
+  --border: #2c2c28; --border-strong: #45453e;
+  --accent: #7cb0ff; --accent-soft: #1a2a44;
+  --good: #7bd49a; --good-soft: #162e1f;
+  --warn: #f0c05a; --warn-soft: #332a14;
+  --bad: #f28b78; --bad-soft: #3b1c17;
+  --purple: #c5a3f5; --purple-soft: #2a1f3d;
+  --teal: #6bd3de; --teal-soft: #142f33;
+  --code-bg: #1f1f1c;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10100f; --surface: #181816; --surface-2: #22221f; --canvas: #141412;
+    --text: #ecece8; --muted: #a6a69e; --faint: #7d7d76;
+    --border: #2c2c28; --border-strong: #45453e;
+    --accent: #7cb0ff; --accent-soft: #1a2a44;
+    --good: #7bd49a; --good-soft: #162e1f;
+    --warn: #f0c05a; --warn-soft: #332a14;
+    --bad: #f28b78; --bad-soft: #3b1c17;
+    --purple: #c5a3f5; --purple-soft: #2a1f3d;
+    --teal: #6bd3de; --teal-soft: #142f33;
+    --code-bg: #1f1f1c;
+    color-scheme: dark;
+  }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: "Plus Jakarta Sans", "Segoe UI", Roboto, sans-serif;
+  font-size: 14.5px; line-height: 1.48;
+  overflow-x: hidden;
+  padding-bottom: env(safe-area-inset-bottom, 20px);
+  -webkit-tap-highlight-color: transparent;
+}
+button, input, select { font: inherit; color: inherit; }
+button, select {
+  min-height: 36px; padding: 5px 11px; border-radius: 9px;
+  border: 1px solid var(--border-strong); background: var(--surface); cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; background: var(--code-bg); padding: 1px 5px; border-radius: 5px;
+  word-break: break-word;
+}
+.muted { color: var(--muted); }
+.btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+.btn-danger { color: var(--bad); border-color: var(--bad); }
+
+/* ================= 30-SECOND HEALTH PULSE HEADER ================= */
+.pulse-bar {
+  position: sticky; top: 0; z-index: 60;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  padding: 8px 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.pulse-left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
+.pulse-title { font-weight: 700; font-size: 15px; display: inline-flex; align-items: center; gap: 6px; }
+.desktop-ctrl { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.mobile-gear { display: none; min-width: 40px; min-height: 38px; padding: 4px 8px; font-weight: 700; flex-shrink: 0; }
+.mobile-drawer {
+  background: var(--surface-2); border-bottom: 1px solid var(--border);
+  padding: 9px 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+}
+.pill {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600;
+  padding: 2px 9px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+  white-space: nowrap;
+}
+.pill.good { background: var(--good-soft); color: var(--good); border-color: transparent; }
+.pill.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.pill.bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
+.pill.info { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.pill.purple { background: var(--purple-soft); color: var(--purple); border-color: transparent; }
+.pill.teal { background: var(--teal-soft); color: var(--teal); border-color: transparent; }
+.desktop-only { display: inline-flex; }
+.mobile-only-inline { display: none; }
+@media (max-width: 720px) {
+  .pulse-bar { padding: 7px 10px; }
+  .desktop-ctrl { display: none; }
+  .mobile-gear { display: inline-flex; align-items: center; justify-content: center; }
+  .desktop-only { display: none; }
+  .mobile-only-inline { display: inline; }
+}
+
+/* ================= V3 PR COMMAND DECK & EQUAL-FLEX 5-TAB BAR ================= */
+.app-shell { max-width: 1360px; margin: 0 auto; padding: 14px 16px 36px; }
+@media (max-width: 680px) { .app-shell { padding: 10px 10px 24px; } }
+
+.v3-deck {
+  background: var(--surface); border: 1.5px solid var(--accent); border-radius: 14px;
+  padding: 11px 14px; margin-bottom: 12px;
+}
+.v3-deck-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.v3-deck-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12.5px;
+}
+.v3-tabs {
+  display: flex; gap: 5px; margin-bottom: 14px;
+  background: var(--surface-2); padding: 4px; border-radius: 12px; border: 1px solid var(--border);
+}
+.v3-tab-btn {
+  flex: 1 1 0; min-width: 0; min-height: 38px; padding: 5px 6px; border: 0; border-radius: 8px;
+  background: transparent; font-size: 13px; font-weight: 500;
+  display: flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap;
+}
+.v3-tab-btn[aria-selected="true"] { background: var(--accent); color: #fff; font-weight: 700; }
+.v3-tab-btn[aria-selected="true"] .pill { background: rgba(255,255,255,0.22); color: #fff; }
+@media (max-width: 680px) {
+  .v3-tabs { gap: 3px; padding: 3px; }
+  .v3-tab-btn { min-height: 44px; flex-direction: column; gap: 1px; font-size: 11px; padding: 4px 2px; }
+  .v3-tab-btn .pill { display: none; }
+}
+
+/* ================= CARDS, SPARKLINES & TABLES ================= */
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 15px 16px; margin-bottom: 14px; }
+.card h2 { margin: 0 0 8px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 820px) { .two-col { grid-template-columns: 1fr; } }
+
+.trend-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+@media (max-width: 860px) { .trend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.trend-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 11px 12px; display: flex; flex-direction: column; gap: 4px; }
+.trend-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.trend-val { font-size: 19px; font-weight: 700; }
+.trend-lbl { font-size: 12px; color: var(--text); font-weight: 600; display: flex; align-items: center; gap: 2px; }
+.trend-hint { font-size: 11.5px; color: var(--muted); line-height: 1.3; }
+.spark { width: 100%; height: 30px; display: block; margin-top: 2px; }
+
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: var(--canvas); }
+@media (max-width: 680px) {
+  .resp-table thead { display: none; }
+  .resp-table, .resp-table tbody, .resp-table tr, .resp-table td { display: block; width: 100%; }
+  .resp-table tr { border: 1px solid var(--border); border-radius: 11px; margin-bottom: 10px; padding: 8px 10px; background: var(--canvas); }
+  .resp-table td { border: 0; padding: 4px 0; display: flex; justify-content: space-between; gap: 10px; }
+  .resp-table td::before { content: attr(data-label); font-size: 11.5px; font-weight: 700; color: var(--muted); flex-shrink: 0; }
+}
+
+/* ================= TAB 2: REAL INFRASTRUCTURE-TYPED ARCHITECTURE ================= */
+.minimap { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+.minimap-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 9px; }
+.minimap-flow { display: flex; align-items: stretch; gap: 6px; }
+.mini-plane { flex: 1 1 0; min-width: 0; border: 1.5px solid var(--border); border-radius: 11px; padding: 8px 10px; background: var(--surface-2); }
+.mini-plane[data-active="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.mini-plane-btn { width: 100%; text-align: left; background: transparent; border: 0; padding: 0 0 6px; min-height: 28px; font-size: 12.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.mini-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.mini-chip { font-size: 11.5px; padding: 3px 8px; min-height: 28px; border-radius: 7px; background: var(--surface); border: 1px solid var(--border); }
+.mini-chip[aria-current="true"] { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+.mini-chip[data-touched="true"] { border-color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
+.flow-sep { display: flex; align-items: center; color: var(--faint); font-weight: 700; flex-shrink: 0; }
+@media (max-width: 920px) { .minimap-flow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .flow-sep { display: none; } }
+@media (max-width: 520px) { .minimap-flow { grid-template-columns: 1fr; } .mini-chip { min-height: 36px; font-size: 12.5px; } }
+
+.stage-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+.stage-bar { padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--canvas); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.infra-legend {
+  padding: 7px 14px; border-bottom: 1px solid var(--border); background: var(--surface);
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted);
+}
+.leg-item { display: inline-flex; align-items: center; gap: 5px; }
+.leg-swatch { width: 14px; height: 10px; display: inline-block; border-radius: 3px; border: 1.5px solid currentColor; }
+.leg-swatch.db { border-radius: 50% / 30%; }
+.leg-swatch.queue { border-radius: 999px; }
+.leg-swatch.ext { border-style: dashed; }
+
+.canvas-wrap { position: relative; background: var(--canvas); width: 100%; height: 460px; overflow: hidden; }
+@media (max-width: 640px) { .canvas-wrap { height: 530px; } }
+.svg-graph { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; touch-action: none; }
+.svg-graph:active { cursor: grabbing; }
+.svg-node { cursor: pointer; }
+.detail-strip { padding: 13px 15px; border-top: 1px solid var(--border); background: var(--surface); font-size: 13px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.own-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--canvas); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.diff-callout {
+  width: 100%; padding: 9px 11px; border-radius: 9px;
+  border: 1px solid var(--warn); background: var(--warn-soft); color: var(--text);
+  font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+
+/* Checks, Ops & Prototypes */
+.sl-item { border: 1px solid var(--border); border-radius: 11px; padding: 11px 13px; margin-bottom: 8px; background: var(--canvas); display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.sl-item[data-status="queued"] { border-left: 4px solid var(--accent); }
+.sl-item[data-status="done"] { border-left: 4px solid var(--good); opacity: 0.75; }
+.sl-actions { display: flex; gap: 5px; flex-shrink: 0; }
+.sl-actions button { min-height: 30px; padding: 3px 9px; font-size: 12px; }
+.tree-box { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; line-height: 1.65; background: var(--canvas); border: 1px solid var(--border); border-radius: 10px; padding: 12px; overflow-x: auto; white-space: pre; }
+.skill-meter { height: 8px; border-radius: 6px; background: var(--surface-2); overflow: hidden; margin-top: 4px; }
+.skill-fill { height: 100%; background: var(--accent); border-radius: 6px; }
+.proto-frame-wrap { border: 1px solid var(--border-strong); border-radius: 12px; overflow: hidden; background: var(--surface); margin-top: 10px; }
+.proto-iframe { width: 100%; height: 300px; border: 0; display: block; background: #fff; }
+.proto-card { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--canvas); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+
+/* Accessible Hover + Mobile Tap Tooltips */
+.tip-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; min-height: 18px; padding: 0; margin-left: 4px;
+  border-radius: 50%; border: 1px solid var(--border-strong);
+  background: var(--surface-2); color: var(--muted);
+  font-size: 11px; font-weight: 700; line-height: 1; vertical-align: middle; flex-shrink: 0;
+}
+.tip-btn:hover, .tip-btn[aria-expanded="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+.tip-popover {
+  position: fixed; z-index: 120; max-width: 310px; width: max-content;
+  background: var(--text); color: var(--bg); border-radius: 10px; padding: 10px 12px;
+  font-size: 12.5px; line-height: 1.45; box-shadow: 0 10px 28px rgba(0,0,0,0.24);
+}
+.tip-pop-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; font-weight: 700; font-size: 12.5px; }
+.tip-pop-close {
+  background: transparent; border: 0; color: inherit; min-height: 24px; padding: 0 4px;
+  font-size: 15px; line-height: 1; opacity: 0.8; cursor: pointer;
+}
+.tip-pop-close:hover { opacity: 1; border-color: transparent; }
+@media (max-width: 640px) {
+  .tip-btn { width: 22px; height: 22px; min-height: 22px; font-size: 12px; }
+  .tip-popover {
+    left: 12px !important; right: 12px !important; top: auto !important;
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto; max-width: none; padding: 12px 14px; font-size: 13.5px;
+  }
+}
+</style>
+</head>
+<body>
+
+<!-- 30-SECOND REPO HEALTH PULSE BAR -->
+<header class="pulse-bar" aria-label="30-Second Factory Health Pulse">
+  <div class="pulse-left">
+    <span class="pulse-title">
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 8h7M8 4.5v7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      jshearin01/jstack
+    </span>
+    <span class="pill info">PR #11 · Shift-Left Gates &amp; 0 Bypasses</span>
+    <span class="pill good">Strategy: Aligned</span>
+    <span class="pill good">CI: validate PASS</span>
+    <span class="pill good desktop-only">0 real linter bypasses</span>
+    <span class="pill desktop-only" id="pulse-owned">2 AM Ready: 0/11</span>
+  </div>
+  <div class="desktop-ctrl">
+    <button type="button" data-theme-btn="1">Theme</button>
+    <button type="button" class="btn-danger" data-reset-btn="1">Reset / Clear State</button>
+  </div>
+  <button type="button" class="mobile-gear" id="mobile-gear" aria-expanded="false" aria-label="Toggle controls">⚙</button>
+</header>
+
+<div class="mobile-drawer" id="mobile-drawer" hidden>
+  <span class="pill" id="mobile-owned">2 AM Ready: 0/11</span>
+  <button type="button" data-theme-btn="1">Theme</button>
+  <button type="button" class="btn-danger" data-reset-btn="1">Reset / Clear State</button>
+</div>
+
+<!-- MAIN V3 APP SHELL -->
+<div class="app-shell">
+
+  <!-- COLLAPSIBLE LATEST-PR COMMAND DECK -->
+  <section class="v3-deck" aria-label="Latest Pull Request Summary">
+    <div class="v3-deck-top">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+        <span class="pill info">Latest PR #11</span>
+        <strong>Automate All 3 Shift-Left Gates, Eliminate Last Real Bypass &amp; Lock Codemap Freshness in CI</strong>
+        <span class="pill good">Strategy Aligned</span>
+        <button type="button" class="tip-btn" data-tip-title="Product Strategy Alignment" data-tip="Checked against PSP.md: converted all 3 queued review findings into mechanical checks in validate-jstack.mjs and GitHub Actions CI, dropping real linter bypasses across the entire repo to 0." aria-label="Explain Product Strategy Alignment">?</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" id="v3-toggle-deck" style="min-height:30px;font-size:12px" aria-expanded="true">Details ▴</button>
+        <button type="button" id="v3-jump-arch" style="min-height:30px;font-size:12px">Architecture (PR #11) →</button>
+        <button type="button" id="v3-jump-proto" style="min-height:30px;font-size:12px">Mockups</button>
+      </div>
+    </div>
+    <div class="v3-deck-grid" id="v3-deck-grid">
+      <div><strong>Modules Changed:</strong> <code>scripts/validate-jstack.mjs</code>, <code>component_scaffold.py</code>, <code>.github/workflows/validate.yml</code>, <code>AGENTS.md</code></div>
+      <div><strong>Checks Verified:</strong> <code>validate-jstack.mjs</code> (0 real bypasses + em-dash gate), UI/CSS CI audits, codemap diff gate</div>
+      <div><strong>Repo Footprint:</strong> 677 tracked files, 22 skills (17 core + 5 domain), 3 synced plugin manifests</div>
+      <div><strong>Next Checks to Automate:</strong> 2 fresh shift-left candidates queued</div>
+    </div>
+  </section>
+
+  <!-- ALWAYS-VISIBLE EQUAL-FLEX 5-TAB BAR (DESKTOP + MOBILE) -->
+  <nav class="v3-tabs" id="v3-tabs" role="tablist" aria-label="Factory Cockpit Sections"></nav>
+
+  <!-- ACTIVE TAB STAGE (includes id="dep-explorer" for deterministic validator gate) -->
+  <main id="dep-explorer"></main>
+
+</div>
+
+<!-- SHARED ACCESSIBLE TOOLTIP POPOVER (HOVER ON DESKTOP, TAP ON MOBILE) -->
+<div class="tip-popover" id="tip-popover" role="tooltip" hidden>
+  <div class="tip-pop-head">
+    <span id="tip-pop-title"></span>
+    <button type="button" class="tip-pop-close" id="tip-pop-close" aria-label="Close explanation">×</button>
+  </div>
+  <div id="tip-pop-body"></div>
+</div>
+
+<script>
+const STORAGE_KEY = "jstack-brief:jshearin01-jstack:v8";
+const LATEST_PR = "PR #11";
+
+const TABS = [
+  { id: "status", label: "Factory Status", short: "Status", icon: "◎", badge: LATEST_PR },
+  { id: "arch", label: "Architecture", short: "Arch", icon: "◫", badge: "4 layers" },
+  { id: "guardrails", label: "Checks & Lints", short: "Checks", icon: "✓", badge: "0 bypass" },
+  { id: "ops", label: "Infra & Tasks", short: "Ops", icon: "⌘", badge: "22 skills" },
+  { id: "prototypes", label: "Prototypes", short: "Proto", icon: "◧", badge: "Live" }
+];
+
+// Grounded runtime & deployment layers for jshearin01/jstack (never fake Cloud Run services!)
+const PLANES = [
+  { id: "p-ade", idx: 1, short: "1 · ADE & Skills", label: "Layer 1 · Coding Agent Host, Specs & Implementation", desc: "Markdown routers, product strategy (PSP.md), senior coding craft (implement), and agent rules loaded by any coding agent." },
+  { id: "p-cli", idx: 2, short: "2 · Local CLIs", label: "Layer 2 · Local CLI Scripts, Audits & Compilers", desc: "Executable Node 22, Python 3, and TypeScript tools that validate repo contracts, generate code maps, audit UI, and run formal proofs." },
+  { id: "p-store", idx: 3, short: "3 · Git & Files", label: "Layer 3 · Git Worktrees & Synced Manifests", desc: "Versioned plugin manifests, isolated git worktrees, and gitignored local review/prototype artifacts." },
+  { id: "p-cloud", idx: 4, short: "4 · CI & Cloud", label: "Layer 4 · GitHub Actions CI & Cloud Sandboxes", desc: "External GitHub API/CI runners plus OpenTofu/Terraform templates that spin up temporary cloud test sandboxes." }
+];
+
+const SUBSYSTEMS = [
+  { id: "jstack-mode", label: "jstack-mode", infra: "browser", runtime: "ADE Host · 20 Playbooks", plane: "p-ade", role: "Front-door router (SKILL.md), 30 principles, 20 playbooks, and subagent contract guiding every task.", entry: "skills/jstack-mode/SKILL.md", scripts: ["SKILL.md", "merge-and-deploy-safety.md", "pr-delivery.md", "AGENTS.md"], children: [
+    { name: "Task Classifier", runtime: "SKILL.md Router" },
+    { name: "Playbook Runner", runtime: "20 Playbooks" },
+    { name: "Merge & Deploy Safety", runtime: "merge-and-deploy-safety.md" }
+  ]},
+  { id: "product-strategy", label: "product-strategy", infra: "browser", runtime: "ADE Host · PSP & PRDs", plane: "p-ade", role: "Product Strategy Philosophy (PSP.md), interactive spec interviews (spec-prd), and UX prototype rules.", entry: "PSP.md", scripts: ["PSP.md", "product-strategy-philosophy/SKILL.md", "spec-prd/SKILL.md"], children: [
+    { name: "Strategy & Avoid-List", runtime: "PSP.md" },
+    { name: "Spec Interview", runtime: "spec-prd" },
+    { name: "3-Variant Mockup Gate", runtime: "prototype.md" }
+  ]},
+  { id: "implement", label: "implement", infra: "browser", runtime: "ADE Host · 4 Modes + 5 Refs", plane: "p-ade", role: "Senior engineering implementation skill bridging architect (design) and verify/unslop (proof) for writing resilient, 2 AM readable code.", entry: "skills/implement/SKILL.md", scripts: ["SKILL.md", "concurrency-and-performance.md", "python-async-fastapi.md", "custom-linters.md"], children: [
+    { name: "Context & Discipline", runtime: "implement + architect" },
+    { name: "Concurrency & Async", runtime: "concurrency + fastapi refs" },
+    { name: "Custom Linters Guide", runtime: "custom-linters.md" }
+  ]},
+  { id: "validate-jstack", label: "validate-jstack", infra: "container", runtime: "Node 22 CLI · 6 Gates", plane: "p-cli", touched: true, diff: "PR #11 added cockpit em-dash rejection (U+2014) in Section 4 and a zero-real-linter-bypass gate across bundled skills/ code in Section 6.", role: "Deterministic repository validator checking skill frontmatter, 3 synced manifests, internal links, cockpit em-dashes, zero vendor leaks, zero real linter bypasses, and inline JS parsing.", entry: "scripts/validate-jstack.mjs", scripts: ["validate-jstack.mjs"], children: [
+    { name: "Skill & Manifest Check", runtime: "Sections 1-2" },
+    { name: "Link & Cockpit Check", runtime: "Sections 3-4", touched: true, diff: "PR #11 added automatic U+2014 em-dash rejection on docs/factory-cockpit.html inside validate-jstack.mjs." },
+    { name: "Leak, Bypass & Syntax", runtime: "Sections 5-6", touched: true, diff: "PR #11 added a zero-real-linter-bypass gate rejecting # type: ignore, # noqa, eslint-disable, and @ts-ignore across skills/ scripts." }
+  ]},
+  { id: "system-atlas", label: "system-atlas", infra: "container", runtime: "Python 3 + Context + Brief", plane: "p-cli", touched: true, diff: "PR #11 updated docs/code-map.md (now showing 0 real bypasses) and docs/factory-cockpit.html to reflect all 3 automated shift-left gates.", role: "Collects grounded repo metrics, generates deterministic Markdown Code Maps (gather_facts.py --mode codemap), templates docs/system-context.md, and powers docs/factory-cockpit.html.", entry: "skills/system-atlas/SKILL.md", scripts: ["gather_facts.py", "system-context-template.md", "docs/code-map.md", "docs/factory-cockpit.html"], children: [
+    { name: "Fact & Code Map CLI", runtime: "gather_facts.py", touched: true, diff: "PR #11 verified docs/code-map.md drops from 5 to 4 total bypasses (0 real bypasses; only 4 intentional @ts-expect-error proofs remain)." },
+    { name: "System Context Template", runtime: "system-context-template.md" },
+    { name: "Factory Cockpit", runtime: "docs/factory-cockpit.html", touched: true, diff: "PR #11 updated docs/factory-cockpit.html with 0 real bypasses, 15 automated checks, and automated status on all 3 shift-left recs." }
+  ]},
+  { id: "formal-verification", label: "formal-verification", infra: "container", runtime: "TypeScript + TLA+ / Lean4", plane: "p-cli", role: "Automated model checking pipeline compiling state machines and running TLC/Lean4 proofs across 80 TypeScript files.", entry: "skills/formal-verification/scripts/run.ts", scripts: ["run.ts", "pipeline.ts", "statechart.ts"], children: [
+    { name: "Frontend Parsers", runtime: "frontends/*.ts" },
+    { name: "IR & Worker Pool", runtime: "pipeline.ts / worker.ts" },
+    { name: "TLC & Lean4 Backends", runtime: "backends/*.ts" }
+  ]},
+  { id: "ux-unslop-audits", label: "ux-unslop-audits", infra: "container", runtime: "Python 3 + Node Audits", plane: "p-cli", touched: true, diff: "PR #11 replaced sys.path + import token_generator # type: ignore in component_scaffold.py with stdlib importlib.util, eliminating the repo's last real linter bypass.", role: "Automated UI quality grader (design_audit.py --strict), anti-AI-slop CSS checker (css-audit.js), and clean component scaffolder.", entry: "skills/ux-design/scripts/design_audit.py", scripts: ["design_audit.py", "css-audit.js", "component_scaffold.py"], children: [
+    { name: "UI / A11y Grader", runtime: "design_audit.py" },
+    { name: "CSS Slop Scanner", runtime: "css-audit.js" },
+    { name: "Component Scaffolder", runtime: "component_scaffold.py", touched: true, diff: "PR #11 removed the last real # type: ignore in component_scaffold.py:69 by loading token_generator.py via importlib.util.spec_from_file_location." }
+  ]},
+  { id: "git-worktrees", label: "git-worktrees", infra: "db", runtime: "Local Git & Artifacts", plane: "p-store", role: "Git branches, isolated agent worktrees (worktree-audit.sh), and gitignored .audit/ review logs plus prototypes/ mockups.", entry: "skills/jstack-mode/scripts/worktree-audit.sh", scripts: ["worktree-audit.sh", ".gitignore"], children: [
+    { name: "Branch & Worktree State", runtime: ".git / worktrees" },
+    { name: "Throwaway UI Mockups", runtime: "prototypes/ (ignored)" },
+    { name: "Per-PR Audit Logs", runtime: ".audit/ (ignored)" }
+  ]},
+  { id: "plugin-manifests", label: "plugin-manifests", infra: "db", runtime: "Synced JSON Manifests", plane: "p-store", role: "Three synchronized plugin manifests keeping version and skill pointers identical across Claude, Cursor, and portable Open Agent Skills hosts.", entry: "plugin.json", scripts: ["plugin.json", ".claude-plugin/plugin.json", ".cursor-plugin/plugin.json"], children: [
+    { name: "Root Manifest", runtime: "plugin.json" },
+    { name: "Claude Plugin Spec", runtime: ".claude-plugin/plugin.json" },
+    { name: "Cursor Plugin Spec", runtime: ".cursor-plugin/plugin.json" }
+  ]},
+  { id: "github-ci-api", label: "github-ci-api", infra: "external", runtime: "External HTTPS · GitHub", plane: "p-cloud", touched: true, diff: "PR #11 added design_audit.py --strict, css-audit.js, docs/code-map.md freshness diff verification, and concurrency cancellation to .github/workflows/validate.yml.", role: "GitHub Actions CI workflow (validate.yml) running repo gates, cockpit UI/CSS audits, and codemap freshness checks on every PR, plus watch-pr polling via gh CLI.", entry: ".github/workflows/validate.yml", scripts: ["validate.yml", "watch-pr/index.ts", "watch-pr/types.compile.ts"], children: [
+    { name: "PR Validation CI", runtime: "GitHub Actions", touched: true, diff: "PR #11 wired design_audit.py --strict, css-audit.js, docs/code-map.md freshness diff, and PR concurrency cancellation into .github/workflows/validate.yml." },
+    { name: "PR Status Poller", runtime: "watch-pr (gh API)" },
+    { name: "Human Merge Gate", runtime: "PR Review Approval" }
+  ]},
+  { id: "cloud-dev-env", label: "cloud-dev-env", infra: "queue", runtime: "OpenTofu / Terraform IaC", plane: "p-cloud", role: "Cloud-agnostic Infrastructure-as-Code skill for provisioning temporary per-PR cloud test sandboxes with auto-delete TTLs and fake external APIs.", entry: "skills/cloud-dev-env/SKILL.md", scripts: ["skills/cloud-dev-env/SKILL.md"], children: [
+    { name: "One-Time VPC & Stack", runtime: "OpenTofu / Terraform" },
+    { name: "Local Fake Servers", runtime: "Isolated Test Twins" },
+    { name: "Auto-Destroy Timer", runtime: "TTL Cleanup Trap" }
+  ]}
+];
+
+const EDGES = [
+  { source: "jstack-mode", target: "product-strategy", proto: "Strategy Gate" },
+  { source: "jstack-mode", target: "implement", proto: "Code Execution" },
+  { source: "product-strategy", target: "implement", proto: "Approved Spec" },
+  { source: "implement", target: "validate-jstack", proto: "Verify Gate" },
+  { source: "implement", target: "ux-unslop-audits", proto: "Code / UI Audit" },
+  { source: "jstack-mode", target: "validate-jstack", proto: "Node CLI" },
+  { source: "jstack-mode", target: "system-atlas", proto: "Context & Brief" },
+  { source: "jstack-mode", target: "formal-verification", proto: "Proof Run" },
+  { source: "validate-jstack", target: "plugin-manifests", proto: "JSON Sync Check" },
+  { source: "validate-jstack", target: "github-ci-api", proto: "CI Gate" },
+  { source: "system-atlas", target: "git-worktrees", proto: "Git / File Scan" },
+  { source: "ux-unslop-audits", target: "git-worktrees", proto: "HTML Audit" },
+  { source: "git-worktrees", target: "github-ci-api", proto: "HTTPS Push / PR" },
+  { source: "jstack-mode", target: "cloud-dev-env", proto: "Sandbox IaC" },
+  { source: "cloud-dev-env", target: "github-ci-api", proto: "PR Proof Status" }
+];
+
+const PR_LEDGER = [
+  { pr: "#11", title: "Automate Shift-Left Gates, Zero Real Bypasses & Codemap CI Freshness", strategy: "Aligned", changed: "validate-jstack.mjs, component_scaffold.py, validate.yml", checks: "Em-dash + 0-bypass + UI/CSS CI + codemap diff", sandbox: "Local CLI + CI", skills: "compound, ux-design, unslop, system-atlas" },
+  { pr: "#10", title: "Add Merge & Deploy Locking, CAS Landing & Monotonic SHA Fencing", strategy: "Aligned", changed: "jstack-mode (+merge-and-deploy-safety.md), playbooks", checks: "Conflict range-diff + CAS + SHA fencing blueprints", sandbox: "Local CLI + CI", skills: "jstack-mode, system-atlas" },
+  { pr: "#9", title: "Add Optional Read-Only Live Telemetry Scripts Contract", strategy: "Aligned", changed: "system-atlas, performance.md, architect, implement", checks: "Zero-PII + offline-safe PROD-STATS contract", sandbox: "Local CLI + CI", skills: "system-atlas, jstack-mode" },
+  { pr: "#8", title: "Add Agent System Context & Deterministic Code Map (CONTEXT-MAP)", strategy: "Aligned", changed: "system-atlas, jstack-mode, implement, architect, docs/", checks: "gather_facts.py --mode codemap idempotent", sandbox: "Local CLI + CI", skills: "system-atlas, jstack-mode, implement" },
+  { pr: "#7", title: "Add Concurrency/Locking, Python Async/FastAPI & Custom Linter Guides", strategy: "Aligned", changed: "skills/implement/ (+3 refs), compound, performance.md", checks: "Python AST linter blueprint + Ruff/ast-grep", sandbox: "Local CLI + CI", skills: "implement, compound, system-atlas" }
+];
+
+const NEXT_CHECKS = [
+  { id: "chk-4", title: "Add reusable CI pipeline linter script checking concurrency locks & banning -lock=false", source: "PR #10 merge-and-deploy-safety", impact: "Turns merge-and-deploy-safety.md Section 3 into a runnable one-command audit for target repos", effort: "20m" },
+  { id: "chk-5", title: "Run watch-pr TypeScript compile proofs (tsc --noEmit) in GitHub Actions validate.yml", source: "watch-pr/types.compile.ts", impact: "Verifies negative PR state-machine types automatically in CI on every PR", effort: "15m" }
+];
+
+const SAMPLE_PROTOTYPE_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+body{margin:0;padding:14px;font-family:-apple-system,Segoe UI,sans-serif;background:#fafaf7;color:#181816;font-size:13px}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap}
+.badge{background:#e8f0fc;color:#1d5bbf;padding:2px 8px;border-radius:99px;font-weight:600;font-size:11px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:10px}
+.box{background:#fff;border:1px solid #e0e0d8;border-radius:8px;padding:9px 10px}
+.box strong{display:block;font-size:12.5px;margin-bottom:2px}
+.muted{color:#5a5a54;font-size:11.5px}
+button{padding:4px 10px;border-radius:6px;border:1px solid #1d5bbf;background:#1d5bbf;color:#fff;cursor:pointer;font-size:12px;font-weight:600}
+button.ok{background:#1a6b3a;border-color:#1a6b3a}
+</style></head><body>
+<div class="top"><strong>PR #5 Approved Mockup: V3 PR Deck + Plain-English Tooltips</strong><span class="badge">Picked: Variant V3</span></div>
+<div class="grid">
+  <div class="box"><strong>1. Plain-English KPIs</strong><span class="muted">Replaced holdout &amp; suppression jargon with Hidden E2E Checks &amp; Linter Bypasses.</span></div>
+  <div class="box"><strong>2. Real Infra Shapes</strong><span class="muted">Distinct SVG cylinders, stadiums, dashed external boxes, and container stripes.</span></div>
+  <div class="box"><strong>3. Mobile-Ready V3</strong><span class="muted">Equal-flex 5-tab bar + vertical SVG diagram flip on phones.</span></div>
+</div>
+<button onclick="this.textContent='Verified in PR #5 ✓';this.className='ok'">Test Interactive Button</button>
+</body></html>`;
+
+const PROTOTYPES_LIST = [
+  { id: "proto-5", pr: "PR #5", name: "ledgerflow-factory-cockpit-prototype.html", picked: "V3 (PR Deck + Plain-English Tooltips + Infra Shapes)", status: "Merged in PR #5", date: "2026-12-26", html: SAMPLE_PROTOTYPE_HTML },
+  { id: "proto-4", pr: "PR #4", name: "factory-cockpit-prototype.html", picked: "Option C (Pinned Minimap + Full-Width Stage)", status: "Merged in PR #4", date: "2026-12-25", html: "<!DOCTYPE html><html><body style='font-family:sans-serif;padding:20px'><h2>PR #4 Mockup: Option C Mobile-First Minimap</h2><p>Merged into docs/factory-cockpit.html in PR #4 (30234d6).</p></body></html>" }
+];
+
+const SKILL_GROUPS = [
+  { name: "jstack-mode (Router, 30 Principles, 20 Playbooks, Merge/Deploy Locks)", files: 45, pct: 100, path: "skills/jstack-mode/" },
+  { name: "implement + architect (Coding Craft, Async/FastAPI, Locking, Linters)", files: 16, pct: 95, path: "skills/implement/ + skills/architect/" },
+  { name: "formal-verification (TLA+ / TLC / Lean4 Pipeline)", files: 498, pct: 90, path: "skills/formal-verification/" },
+  { name: "system-atlas (Factory Cockpit, System Context & Code Map)", files: 4, pct: 92, path: "skills/system-atlas/" },
+  { name: "product-strategy-philosophy + spec-prd (PM Factory)", files: 8, pct: 80, path: "PSP.md + skills/spec-prd/" },
+  { name: "ux-design + unslop + verify + cloud-dev-env (Audit & Sandboxes)", files: 26, pct: 74, path: "skills/ux-design/ + unslop/ + verify/ + cloud-dev-env/" }
+];
+
+const SUB_MAP = Object.fromEntries(SUBSYSTEMS.map(s => [s.id, s]));
+const PLANE_MAP = Object.fromEntries(PLANES.map(p => [p.id, p]));
+
+const DEFAULT_STATE = () => ({
+  theme: null,
+  tab: "status",
+  deckOpen: true,
+  archMode: "plane",
+  archPlane: "p-cli",
+  archSub: "validate-jstack",
+  highlightPrDelta: true,
+  protoOpen: true,
+  owned: { "validate-jstack": true, "system-atlas": true, "implement": true },
+  slStatus: { "chk-4": "queued" }
+});
+
+let memFallback = null;
+const store = {
+  load() {
+    try { const r = window.localStorage.getItem(STORAGE_KEY); if (r) return Object.assign(DEFAULT_STATE(), JSON.parse(r)); }
+    catch (_) { if (memFallback) return Object.assign(DEFAULT_STATE(), memFallback); }
+    return DEFAULT_STATE();
+  },
+  save(v) { memFallback = JSON.parse(JSON.stringify(v)); try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(v)); } catch (_) {} },
+  clear() { memFallback = null; try { window.localStorage.removeItem(STORAGE_KEY); } catch (_) {} }
+};
+
+let state = store.load();
+let stageCtrl = null;
+
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function tip(title, body) {
+  return `<button type="button" class="tip-btn" data-tip-title="${esc(title)}" data-tip="${esc(body)}" aria-expanded="false" aria-label="Explain ${esc(title)}">?</button>`;
+}
+function isDark() { const t = document.documentElement.getAttribute("data-theme"); return t === "dark" || (!t && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches); }
+function applyTheme(t) { if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t); else document.documentElement.removeAttribute("data-theme"); }
+applyTheme(state.theme);
+function isMobile() { return typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 640; }
+
+function palette() {
+  return isDark()
+    ? { bg: "#1e1e1b", lane: "#161614", text: "#ecece8", muted: "#a6a69e", border: "#484840", edge: "#86867e", accent: "#7cb0ff", accentBg: "#1b2e4d", good: "#7bd49a", goodBg: "#163020", purple: "#c5a3f5", purpleBg: "#2c2042", warn: "#f0c05a", warnBg: "#332a14", teal: "#6bd3de", tealBg: "#142f33" }
+    : { bg: "#ffffff", lane: "#f2f2ed", text: "#181816", muted: "#5a5a54", border: "#c5c5bc", edge: "#7b7b72", accent: "#1d5bbf", accentBg: "#e8f0fc", good: "#1a6b3a", goodBg: "#e6f4eb", purple: "#6b3fa0", purpleBg: "#f2ecfa", warn: "#945c00", warnBg: "#fcf3da", teal: "#0e6f78", tealBg: "#e4f4f6" };
+}
+
+function sparkSvg(values, color) {
+  const max = Math.max(...values, 1), min = Math.min(...values, 0), span = max - min || 1;
+  const pts = values.map((v, i) => `${(4 + i * (152 / Math.max(values.length - 1, 1))).toFixed(1)},${(28 - ((v - min) / span) * 22).toFixed(1)}`).join(" ");
+  return `<svg class="spark" viewBox="0 0 160 32" aria-hidden="true"><polyline fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/></svg>`;
+}
+
+function updateOwnedBadge() {
+  const cnt = SUBSYSTEMS.filter(s => state.owned && state.owned[s.id]).length;
+  const txt = `2 AM Ready: ${cnt}/${SUBSYSTEMS.length}`;
+  document.getElementById("pulse-owned").textContent = txt;
+  document.getElementById("mobile-owned").textContent = txt;
+}
+
+/* ================= TAB 1: FACTORY STATUS ================= */
+function renderStatusTab(stage) {
+  const P = palette();
+  stage.innerHTML = `
+    <div class="trend-grid">
+      <div class="trend-card">
+        <div class="trend-lbl">Automated Checks ${tip("Automated Checks", "Deterministic scripts and CI rules (validate-jstack.mjs em-dash & zero-bypass gates, gather_facts.py codemap freshness diff, design_audit.py --strict, css-audit.js, and GitHub CI) that block broken PRs before human review.")}</div>
+        <div class="trend-top"><span class="trend-val">15</span><span class="pill good">+8 in 5 PRs</span></div>
+        <div class="trend-hint">Repo gates, 0-bypass, UI audits &amp; codemap CI</div>
+        ${sparkSvg([8, 10, 11, 11, 15], P.good)}
+      </div>
+      <div class="trend-card">
+        <div class="trend-lbl">Script &amp; Type Checks ${tip("Script & Type Checks", "Every helper script (.ts, .py, .js, .mjs, .sh) and inline cockpit script is syntax-checked and scanned for linter bypasses automatically on every PR.")}</div>
+        <div class="trend-top"><span class="trend-val">120 / 120</span><span class="pill good">100% pass</span></div>
+        <div class="trend-hint">Code files verified cleanly in CI</div>
+        ${sparkSvg([118, 120, 120, 120, 120], P.accent)}
+      </div>
+      <div class="trend-card">
+        <div class="trend-lbl">Linter Bypasses ${tip("Linter Bypasses", "Inline comments like @ts-ignore or # type: ignore that silence warnings without fixing the root issue. This repo now has 0 real bypasses (only 4 intentional negative type proofs in watch-pr/types.compile.ts).")}</div>
+        <div class="trend-top"><span class="trend-val">0 real</span><span class="pill good">+4 type proofs</span></div>
+        <div class="trend-hint">Locked at 0 by validate-jstack.mjs §6</div>
+        ${sparkSvg([2, 1, 1, 1, 0], P.good)}
+      </div>
+      <div class="trend-card">
+        <div class="trend-lbl">Review-to-Lint Rate ${tip("Review-to-Lint Rate", "Percentage of issues caught during PR reviews (like em-dashes, linter bypasses, missing Reset buttons, inline JS errors, or vendor leaks) converted into permanent automated checks.")}</div>
+        <div class="trend-top"><span class="trend-val">100%</span><span class="pill purple">8 of 8 issues</span></div>
+        <div class="trend-hint">All review catches converted into CI gates</div>
+        ${sparkSvg([85, 95, 100, 100, 100], P.purple)}
+      </div>
+    </div>
+
+    <div class="two-col">
+      <section class="card">
+        <h2><span>Product Strategy Alignment ${tip("Product Strategy (PSP.md)", "Your repo's Product Strategy Philosophy file spells out the main goal, explicit avoid-list, and trade-offs so coding agents stay aligned on every PR.")}</span> <span class="pill good">Aligned · ${LATEST_PR}</span></h2>
+        <p class="muted" style="font-size:13px;margin-top:0">Checked against <code>PSP.md</code> main goal: <em>"Run an opinionated, deterministic PM + Architecture + Engineering + DevOps Software Factory in any coding agent without lock-in, cognitive debt, or skill bloat."</em></p>
+        <ul style="margin:6px 0 0;padding-left:18px;font-size:13px">
+          <li><strong>Avoid-List Check:</strong> Passed. 0 Cursor/pstack leaks, 0 real linter bypasses across all 120 code files, and 22 skills kept intact.</li>
+          <li><strong>Inverted Pyramid of Constraints:</strong> Converted em-dash bans, zero-bypass policy, UI/CSS audits, and <code>docs/code-map.md</code> freshness from prose reminders into fast CI gates.</li>
+          <li><strong>Human Merge Gate:</strong> Enforced in <code>AGENTS.md</code>. Every PR waits for CI pass and explicit human approval before merge.</li>
+        </ul>
+      </section>
+      <section class="card">
+        <h2>Latest ${LATEST_PR} Summary <span class="pill info">Open for Review</span></h2>
+        <p class="muted" style="font-size:13px;margin-top:0"><strong>Automate All 3 Shift-Left Gates, Zero Real Bypasses &amp; Codemap Freshness in CI</strong></p>
+        <ul style="margin:6px 0 0;padding-left:18px;font-size:13px">
+          <li><strong>Removed last bypass:</strong> Replaced <code>sys.path</code> + <code># type: ignore</code> in <code>component_scaffold.py:69</code> with stdlib <code>importlib.util.spec_from_file_location</code>.</li>
+          <li><strong>Hardened validator:</strong> Added cockpit em-dash rejection (<code>U+2014</code>) and a repo-wide zero-real-bypass gate to <code>scripts/validate-jstack.mjs</code> (verified with negative tests).</li>
+          <li><strong>Hardened GitHub CI:</strong> Added <code>design_audit.py --strict</code>, <code>css-audit.js</code>, <code>docs/code-map.md</code> freshness diff check, and PR concurrency cancellation to <code>.github/workflows/validate.yml</code>.</li>
+        </ul>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2><span>Recent PR History ${tip("Recent PR History", "Tracks every meaningful PR in jshearin01/jstack: strategy alignment, touched modules, new automated checks, and skills used.")}</span> <span class="pill">Last 5 PRs</span></h2>
+      <div class="table-wrap">
+        <table class="resp-table">
+          <thead><tr><th>PR</th><th>Change</th><th>Strategy</th><th>Modules Changed</th><th>Checks Added</th><th>Run Mode</th><th>Skills Used</th></tr></thead>
+          <tbody>
+            ${PR_LEDGER.map(r => `<tr>
+              <td data-label="PR"><strong>${esc(r.pr)}</strong></td>
+              <td data-label="Change">${esc(r.title)}</td>
+              <td data-label="Strategy"><span class="pill good">${esc(r.strategy)}</span></td>
+              <td data-label="Modules Changed"><code>${esc(r.changed)}</code></td>
+              <td data-label="Checks Added">${esc(r.checks)}</td>
+              <td data-label="Run Mode">${esc(r.sandbox)}</td>
+              <td data-label="Skills Used"><code>${esc(r.skills)}</code></td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+/* ================= TAB 2: REAL INFRASTRUCTURE-TYPED ARCHITECTURE ================= */
+function intersectBox(fromX, fromY, box) {
+  const dx = box.cx - fromX, dy = box.cy - fromY;
+  if (dx === 0 && dy === 0) return { x: box.cx, y: box.cy };
+  const hw = box.w / 2 + 5, hh = box.h / 2 + 5;
+  const t = Math.min(dx ? hw / Math.abs(dx) : Infinity, dy ? hh / Math.abs(dy) : Infinity);
+  return { x: box.cx - dx * t, y: box.cy - dy * t };
+}
+
+function drawInfraShape(n, b, P) {
+  const isDelta = n.delta;
+  const infra = n.infra || "container";
+  const paletteMap = {
+    browser:   { fill: P.bg,       stroke: P.accent },
+    container: { fill: P.accentBg, stroke: P.accent },
+    queue:     { fill: P.purpleBg, stroke: P.purple },
+    db:        { fill: P.tealBg,   stroke: P.teal   },
+    external:  { fill: P.goodBg,   stroke: P.good   }
+  };
+  const st = paletteMap[infra] || paletteMap.container;
+  const fill = isDelta ? P.warnBg : st.fill;
+  const stroke = isDelta ? P.warn : st.stroke;
+  const sw = isDelta ? 2.5 : 1.8;
+
+  let shapeSvg = "";
+  if (infra === "db") {
+    const ry = 8, x = b.x, y = b.y, w = b.w, h = b.h;
+    shapeSvg = `
+      <path d="M ${x} ${y + ry} L ${x} ${y + h - ry} A ${w / 2} ${ry} 0 0 0 ${x + w} ${y + h - ry} L ${x + w} ${y + ry}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>
+      <ellipse cx="${b.cx}" cy="${y + ry}" rx="${w / 2}" ry="${ry}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>
+    `;
+  } else if (infra === "queue") {
+    shapeSvg = `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${b.h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+  } else if (infra === "browser") {
+    shapeSvg = `
+      <rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>
+      <line x1="${b.x}" y1="${b.y + 14}" x2="${b.x + b.w}" y2="${b.y + 14}" stroke="${stroke}" stroke-width="1" opacity="0.5"/>
+      <circle cx="${b.x + 11}" cy="${b.y + 7}" r="2.2" fill="${stroke}"/>
+      <circle cx="${b.x + 19}" cy="${b.y + 7}" r="2.2" fill="${stroke}" opacity="0.55"/>
+    `;
+  } else if (infra === "external") {
+    shapeSvg = `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-dasharray="6 4"/>`;
+  } else {
+    shapeSvg = `
+      <rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>
+      <rect x="${b.x}" y="${b.y}" width="6" height="${b.h}" rx="3" fill="${stroke}"/>
+    `;
+  }
+
+  const lines = String(n.label).split("\n");
+  const topOffset = infra === "browser" ? 6 : (infra === "db" ? 4 : 0);
+  const textSvg = lines.map((ln, i) => {
+    const yPos = b.cy + topOffset + (i - (lines.length - 1) / 2) * 15 + 4;
+    return `<text x="${b.cx}" y="${yPos}" text-anchor="middle" font-size="${i === 0 ? 12.5 : 11.5}" font-weight="${i === 0 ? 700 : 500}" fill="${i === 0 ? P.text : P.muted}">${esc(ln)}</text>`;
+  }).join("");
+
+  const badgeSvg = isDelta
+    ? `<rect x="${b.x + b.w - 44}" y="${b.y - 8}" width="40" height="16" rx="6" fill="${P.warn}"/><text x="${b.x + b.w - 24}" y="${b.y + 3.5}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">${esc(LATEST_PR)}</text>`
+    : "";
+  const tipAttrs = isDelta && n.diff
+    ? ` data-tip-title="${esc(lines[0] + " (" + LATEST_PR + " Change)")}" data-tip="${esc(n.diff)}"`
+    : "";
+
+  return `<g class="svg-node" data-nid="${esc(n.id)}"${tipAttrs}>${shapeSvg}${textSvg}${badgeSvg}</g>`;
+}
+
+function renderArchTab(stage) {
+  if (stageCtrl) { stageCtrl.destroy(); stageCtrl = null; }
+  const mobile = isMobile(), P = palette();
+
+  stage.innerHTML = `
+    <section class="minimap">
+      <div class="minimap-head">
+        <span style="font-size:12px;font-weight:700;text-transform:uppercase;color:var(--muted)">System Topology (ADE Host → Local CLIs → Git &amp; Manifests → CI &amp; Cloud) ${tip("System Topology", "Pick any runtime layer on top to see what runs there, or click a subsystem chip / SVG shape to zoom into its internal pipeline and files. Hover or tap amber " + LATEST_PR + " nodes to read what changed.")}</span>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" id="delta-toggle" ${state.highlightPrDelta ? "checked" : ""}>
+          <span>Highlight ${esc(LATEST_PR)} changes</span>
+        </label>
+      </div>
+      <div class="minimap-flow" id="arch-minimap"></div>
+    </section>
+
+    <section class="stage-card">
+      <div class="stage-bar">
+        <div id="arch-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"></div>
+        <div style="display:flex;gap:5px">
+          <button type="button" id="a-fit" style="min-height:30px;font-size:12px">Fit</button>
+          <button type="button" id="a-zin" aria-label="Zoom in" style="min-height:30px;font-size:12px">+</button>
+          <button type="button" id="a-zout" aria-label="Zoom out" style="min-height:30px;font-size:12px">−</button>
+        </div>
+      </div>
+      <div class="infra-legend" aria-label="Runtime shape legend">
+        <span class="leg-item" style="color:var(--accent)"><i class="leg-swatch"></i>ADE Host / Local CLI Process</span>
+        <span class="leg-item" style="color:var(--teal)"><i class="leg-swatch db"></i>Git / JSON Storage</span>
+        <span class="leg-item" style="color:var(--purple)"><i class="leg-swatch queue"></i>Cloud IaC Pipeline</span>
+        <span class="leg-item" style="color:var(--good)"><i class="leg-swatch ext"></i>External GitHub API / CI</span>
+        <span class="leg-item" style="color:var(--warn)"><i class="leg-swatch"></i>${esc(LATEST_PR)} Changed (hover/tap for diff)</span>
+      </div>
+      <div class="canvas-wrap"><svg id="arch-svg" class="svg-graph" role="img" aria-label="jstack runtime architecture diagram"></svg></div>
+      <div class="detail-strip" id="arch-detail"></div>
+    </section>
+  `;
+
+  document.getElementById("delta-toggle").addEventListener("change", e => {
+    state.highlightPrDelta = e.target.checked; store.save(state); renderArchTab(stage);
+  });
+
+  const mm = document.getElementById("arch-minimap");
+  mm.innerHTML = PLANES.map((p, idx) => {
+    const subs = SUBSYSTEMS.filter(s => s.plane === p.id);
+    const active = state.archMode === "plane" && state.archPlane === p.id;
+    return `
+      <div class="mini-plane" data-active="${active}">
+        <button type="button" class="mini-plane-btn" data-ap="${esc(p.id)}">
+          <span>${esc(p.short)}</span><span class="pill">${subs.length}</span>
+        </button>
+        <div class="mini-chips">
+          ${subs.map(s => `<button type="button" class="mini-chip" data-as="${esc(s.id)}" aria-current="${state.archMode === "sub" && state.archSub === s.id}" data-touched="${state.highlightPrDelta && !!s.touched}">${esc(s.label)}${state.highlightPrDelta && s.touched ? " · " + LATEST_PR : ""}</button>`).join("")}
+        </div>
+      </div>
+      ${idx < PLANES.length - 1 ? `<div class="flow-sep">→</div>` : ""}
+    `;
+  }).join("");
+  mm.querySelectorAll("[data-ap]").forEach(b => b.addEventListener("click", () => {
+    state.archMode = "plane"; state.archPlane = b.dataset.ap; store.save(state); renderArchTab(stage);
+  }));
+  mm.querySelectorAll("[data-as]").forEach(b => b.addEventListener("click", () => {
+    state.archMode = "sub"; state.archSub = b.dataset.as; state.archPlane = SUB_MAP[b.dataset.as].plane; store.save(state); renderArchTab(stage);
+  }));
+
+  const lanes = [], nodes = [], edges = [];
+  const titleEl = document.getElementById("arch-title");
+  const detailEl = document.getElementById("arch-detail");
+  const shortKind = { browser: "ADE Host", container: "Local CLI", queue: "Cloud IaC", db: "Git / File", external: "GitHub HTTPS" };
+
+  if (state.archMode === "plane") {
+    const p = PLANE_MAP[state.archPlane] || PLANES[0];
+    const subs = SUBSYSTEMS.filter(s => s.plane === p.id);
+    const ids = new Set(subs.map(s => s.id));
+    titleEl.innerHTML = `<span class="pill info">Layer ${p.idx}</span><strong>${esc(p.label.split("·")[1].trim())}</strong>`;
+    const upMap = new Map(), dnMap = new Map();
+    EDGES.forEach(e => {
+      if (ids.has(e.target) && !ids.has(e.source) && !upMap.has(e.source)) upMap.set(e.source, e.proto);
+      if (ids.has(e.source) && !ids.has(e.target) && !dnMap.has(e.target)) dnMap.set(e.target, e.proto);
+    });
+    const upList = [...upMap.entries()], dnList = [...dnMap.entries()];
+
+    if (!mobile) {
+      lanes.push({ x: 325, y: 20, w: 340, h: Math.max(240, subs.length * 94 + 56), label: `${p.label}` });
+      subs.forEach((s, i) => nodes.push({
+        id: s.id, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff,
+        label: `${s.label}\n${s.runtime}`, x: 495, y: 86 + i * 94, w: 278, h: 60
+      }));
+      upList.forEach(([id, proto], i) => {
+        const s = SUB_MAP[id];
+        nodes.push({ id, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff, label: `${s.label}\n${shortKind[s.infra]} · ${proto} →`, x: 140, y: 86 + i * 90, w: 248, h: 58 });
+      });
+      dnList.forEach(([id, proto], i) => {
+        const s = SUB_MAP[id];
+        nodes.push({ id, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff, label: `${s.label}\n← ${proto} · ${shortKind[s.infra]}`, x: 850, y: 86 + i * 90, w: 248, h: 58 });
+      });
+    } else {
+      let y = 34;
+      upList.forEach(([id, proto], i) => {
+        const s = SUB_MAP[id], col = i % 2, row = Math.floor(i / 2);
+        nodes.push({ id, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff, label: `${s.label}\n${proto} ↓`, x: upList.length === 1 ? 210 : (col === 0 ? 108 : 312), y: y + row * 72, w: upList.length === 1 ? 260 : 192, h: 56 });
+      });
+      if (upList.length) y += Math.ceil(upList.length / 2) * 72 + 26;
+      const lt = y, lh = subs.length * 76 + 52;
+      lanes.push({ x: 20, y: lt, w: 380, h: lh, label: p.label });
+      subs.forEach((s, i) => nodes.push({
+        id: s.id, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff,
+        label: `${s.label}\n${s.runtime}`, x: 210, y: lt + 66 + i * 76, w: 320, h: 58
+      }));
+      y = lt + lh + 44;
+      dnList.forEach(([id, proto], i) => {
+        const s = SUB_MAP[id], col = i % 2, row = Math.floor(i / 2);
+        nodes.push({ id, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff, label: `${s.label}\n↓ ${proto}`, x: dnList.length === 1 ? 210 : (col === 0 ? 108 : 312), y: y + row * 72, w: dnList.length === 1 ? 260 : 192, h: 56 });
+      });
+    }
+    EDGES.forEach(e => {
+      if (ids.has(e.source) && ids.has(e.target)) edges.push({ source: e.source, target: e.target, tone: "default" });
+      else if (ids.has(e.target) && upMap.has(e.source)) edges.push({ source: e.source, target: e.target, tone: "purple" });
+      else if (ids.has(e.source) && dnMap.has(e.target)) edges.push({ source: e.source, target: e.target, tone: "good" });
+    });
+    const touchedInPlane = state.highlightPrDelta ? subs.filter(s => s.touched) : [];
+    const primaryTouched = touchedInPlane.find(s => s.id === "validate-jstack") || touchedInPlane[0];
+    const diffBanner = touchedInPlane.length
+      ? `<div class="diff-callout"><div><strong>${esc(LATEST_PR)} Changes in this layer:</strong> ${touchedInPlane.map(s => `<code>${esc(s.label)}</code>: ${esc(s.diff)}`).join(" ")}</div><button type="button" class="btn-primary" id="inspect-pr-sub" data-sub="${esc(primaryTouched.id)}" style="min-height:30px;font-size:12px">Inspect ${esc(primaryTouched.label)} →</button></div>`
+      : "";
+    detailEl.innerHTML = `${diffBanner}<div><strong>${esc(p.label)}:</strong> <span class="muted">${esc(p.desc)} Click any shape to zoom into its internal pipeline and see component-level PR changes.</span></div>`;
+    const inspBtn = document.getElementById("inspect-pr-sub");
+    if (inspBtn) inspBtn.addEventListener("click", () => { state.archMode = "sub"; state.archSub = inspBtn.dataset.sub; store.save(state); renderArchTab(stage); });
+  } else {
+    const sub = SUB_MAP[state.archSub] || SUBSYSTEMS[2];
+    const p = PLANE_MAP[sub.plane];
+    const prBadge = sub.touched
+      ? `<span class="pill warn">${esc(LATEST_PR)} Changed</span>${sub.diff ? tip(`${sub.label} (${LATEST_PR} Change)`, sub.diff) : ""}`
+      : "";
+    titleEl.innerHTML = `<button type="button" id="a-back" class="btn-primary" style="min-height:30px;font-size:12.5px">← ${esc(p.short)}</button><strong><code>${esc(sub.label)}</code></strong><span class="pill teal">${esc(sub.runtime)}</span>${prBadge}`;
+    document.getElementById("a-back").addEventListener("click", () => { state.archMode = "plane"; store.save(state); renderArchTab(stage); });
+    const inE = EDGES.filter(e => e.target === sub.id), outE = EDGES.filter(e => e.source === sub.id);
+
+    if (!mobile) {
+      const pipeW = sub.children.length * 195 + 28, lx = 275;
+      lanes.push({ x: lx, y: 30, w: pipeW, h: 170, label: `${sub.label} (${sub.runtime})` });
+      sub.children.forEach((c, i) => nodes.push({
+        id: "k" + i, infra: sub.infra, delta: state.highlightPrDelta && !!c.touched, diff: c.diff,
+        label: `${c.name}\n${c.runtime}`, x: lx + 110 + i * 195, y: 120, w: 175, h: 56
+      }));
+      for (let i = 0; i < sub.children.length - 1; i++) edges.push({ source: "k" + i, target: "k" + (i + 1), tone: "default" });
+      inE.forEach((e, i) => { const s = SUB_MAP[e.source]; nodes.push({ id: e.source, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff, label: `${s.label}\n${e.proto} →`, x: 120, y: 80 + i * 86, w: 220, h: 56 }); edges.push({ source: e.source, target: "k0", tone: "purple" }); });
+      outE.forEach((e, i) => { const s = SUB_MAP[e.target]; nodes.push({ id: e.target, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff, label: `${s.label}\n← ${e.proto}`, x: lx + pipeW + 150, y: 80 + i * 86, w: 220, h: 56 }); edges.push({ source: "k" + (sub.children.length - 1), target: e.target, tone: "good" }); });
+    } else {
+      let y = 34;
+      inE.forEach((e, i) => { const s = SUB_MAP[e.source], col = i % 2, row = Math.floor(i / 2); nodes.push({ id: e.source, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff, label: `${s.label}\n${e.proto} ↓`, x: inE.length === 1 ? 210 : (col === 0 ? 108 : 312), y: y + row * 72, w: inE.length === 1 ? 260 : 192, h: 56 }); edges.push({ source: e.source, target: "k0", tone: "purple" }); });
+      if (inE.length) y += Math.ceil(inE.length / 2) * 72 + 24;
+      const lt = y, lh = sub.children.length * 72 + 52;
+      lanes.push({ x: 20, y: lt, w: 380, h: lh, label: `${sub.label} (${sub.runtime})` });
+      sub.children.forEach((c, i) => nodes.push({
+        id: "k" + i, infra: sub.infra, delta: state.highlightPrDelta && !!c.touched, diff: c.diff,
+        label: `${c.name}\n${c.runtime}`, x: 210, y: lt + 64 + i * 72, w: 315, h: 54
+      }));
+      for (let i = 0; i < sub.children.length - 1; i++) edges.push({ source: "k" + i, target: "k" + (i + 1), tone: "default" });
+      y = lt + lh + 44;
+      outE.forEach((e, i) => { const s = SUB_MAP[e.target], col = i % 2, row = Math.floor(i / 2); nodes.push({ id: e.target, infra: s.infra, delta: state.highlightPrDelta && !!s.touched, diff: s.diff, label: `${s.label}\n↓ ${e.proto}`, x: outE.length === 1 ? 210 : (col === 0 ? 108 : 312), y: y + row * 72, w: outE.length === 1 ? 260 : 192, h: 56 }); edges.push({ source: "k" + (sub.children.length - 1), target: e.target, tone: "good" }); });
+    }
+    const isOwned = !!(state.owned && state.owned[sub.id]);
+    const subDiffCallout = state.highlightPrDelta && sub.touched && sub.diff
+      ? `<div class="diff-callout"><div><strong>${esc(LATEST_PR)} Change Summary:</strong> ${esc(sub.diff)} <span class="muted">(Hover or tap any amber ${esc(LATEST_PR)} box above for component-level details.)</span></div></div>`
+      : "";
+    detailEl.innerHTML = `
+      ${subDiffCallout}
+      <div style="flex:1 1 320px;min-width:0">
+        <div style="margin-bottom:4px"><strong>Runtime:</strong> <span class="pill teal">${esc(sub.runtime)}</span> · ${esc(sub.role)}</div>
+        <div><strong>Entry:</strong> <code>${esc(sub.entry)}</code> · <strong>Files:</strong> ${sub.scripts.map(f => `<code>${esc(f)}</code>`).join(" ")}</div>
+      </div>
+      <label class="own-toggle">
+        <input type="checkbox" id="sub-own-chk" ${isOwned ? "checked" : ""}>
+        <span>2 AM Ready</span>
+      </label>
+    `;
+    document.getElementById("sub-own-chk").addEventListener("change", e => {
+      state.owned = state.owned || {};
+      state.owned[sub.id] = e.target.checked;
+      store.save(state);
+      updateOwnedBadge();
+    });
+  }
+
+  const svg = document.getElementById("arch-svg");
+  const boxes = {};
+  nodes.forEach(n => { boxes[n.id] = { x: n.x - n.w / 2, y: n.y - n.h / 2, w: n.w, h: n.h, cx: n.x, cy: n.y }; });
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  lanes.forEach(l => { minX = Math.min(minX, l.x); minY = Math.min(minY, l.y); maxX = Math.max(maxX, l.x + l.w); maxY = Math.max(maxY, l.y + l.h); });
+  Object.values(boxes).forEach(b => { minX = Math.min(minX, b.x); minY = Math.min(minY, b.y); maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h); });
+  const baseBox = { x: minX - 24, y: minY - 24, w: (maxX - minX) + 48, h: (maxY - minY) + 48 };
+  let vb = Object.assign({}, baseBox);
+  svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+  const uid = Math.random().toString(36).slice(2, 6);
+
+  let html = `<defs>
+    <marker id="d-${uid}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="${P.edge}"/></marker>
+    <marker id="g-${uid}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="${P.good}"/></marker>
+    <marker id="p-${uid}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="${P.purple}"/></marker>
+  </defs>`;
+  lanes.forEach(l => { html += `<rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="12" fill="${P.lane}" stroke="${P.border}" stroke-dasharray="5 4"/><text x="${l.x + l.w / 2}" y="${l.y + 23}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${P.muted}">${esc(l.label)}</text>`; });
+  edges.forEach(e => {
+    const a = boxes[e.source], b = boxes[e.target]; if (!a || !b) return;
+    const mx = (a.cx + b.cx) / 2, my = (a.cy + b.cy) / 2 - 8;
+    const p1 = intersectBox(mx, my, a), p2 = intersectBox(mx, my, b);
+    const col = e.tone === "good" ? P.good : e.tone === "purple" ? P.purple : P.edge;
+    const mk = e.tone === "good" ? `url(#g-${uid})` : e.tone === "purple" ? `url(#p-${uid})` : `url(#d-${uid})`;
+    html += `<path d="M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}" fill="none" stroke="${col}" stroke-width="2" opacity="0.82" marker-end="${mk}"/>`;
+  });
+  nodes.forEach(n => { html += drawInfraShape(n, boxes[n.id], P); });
+  svg.innerHTML = html;
+
+  let drag = false, sx = 0, sy = 0;
+  function applyVb() { svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); }
+  const onDown = e => { if (!e.target.closest(".svg-node")) { drag = true; sx = e.clientX; sy = e.clientY; } };
+  const onMove = e => { if (!drag) return; vb.x -= (e.clientX - sx) * (vb.w / (svg.clientWidth || 700)); vb.y -= (e.clientY - sy) * (vb.h / (svg.clientHeight || 420)); sx = e.clientX; sy = e.clientY; applyVb(); };
+  const onUp = () => { drag = false; };
+  const onWheel = e => { e.preventDefault(); const f = e.deltaY > 0 ? 1.12 : 0.89; const nw = vb.w * f, nh = vb.h * f; vb.x += (vb.w - nw) / 2; vb.y += (vb.h - nh) / 2; vb.w = nw; vb.h = nh; applyVb(); };
+  svg.addEventListener("pointerdown", onDown);
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  svg.addEventListener("wheel", onWheel, { passive: false });
+  svg.querySelectorAll(".svg-node").forEach(el => el.addEventListener("click", e => {
+    e.stopPropagation();
+    const id = el.getAttribute("data-nid");
+    if (SUB_MAP[id]) { hideTip(); state.archMode = "sub"; state.archSub = id; state.archPlane = SUB_MAP[id].plane; store.save(state); renderArchTab(stage); }
+    else if (el.getAttribute("data-tip")) { showTip(el); }
+  }));
+  stageCtrl = {
+    fit: () => { vb = Object.assign({}, baseBox); applyVb(); },
+    zoomBy: f => { const nw = vb.w / f, nh = vb.h / f; vb.x += (vb.w - nw) / 2; vb.y += (vb.h - nh) / 2; vb.w = nw; vb.h = nh; applyVb(); },
+    destroy: () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); }
+  };
+  document.getElementById("a-fit").addEventListener("click", () => stageCtrl.fit());
+  document.getElementById("a-zin").addEventListener("click", () => stageCtrl.zoomBy(1.2));
+  document.getElementById("a-zout").addEventListener("click", () => stageCtrl.zoomBy(0.82));
+}
+
+/* ================= TAB 3: CHECKS & LINTS ================= */
+function renderGuardrailsTab(stage) {
+  stage.innerHTML = `
+    <div class="two-col">
+      <section class="card">
+        <h2><span>Active Automated Checks ${tip("Active Automated Checks", "Deterministic checks that run locally and in GitHub Actions CI before any PR can merge.")}</span> <span class="pill good">All Passing</span></h2>
+        <ul style="margin:6px 0 0;padding-left:18px;font-size:13px">
+          <li><strong><code>scripts/validate-jstack.mjs</code> (6 sections):</strong> Checks YAML skill names, 3 synced plugin manifests, internal links, cockpit invariants (including zero em-dashes), zero vendor leaks, zero real linter bypasses, and Python/JS/Bash syntax.</li>
+          <li><strong><code>.github/workflows/validate.yml</code>:</strong> Runs <code>validate-jstack.mjs</code>, cockpit UI/CSS audits, and <code>docs/code-map.md</code> freshness diff automatically on every PR and push to <code>main</code>.</li>
+          <li><strong><code>design_audit.py --strict</code> &amp; <code>css-audit.js</code>:</strong> Enforced in CI on <code>docs/factory-cockpit.html</code> (100/100 A, 0 CSS issues).</li>
+          <li><strong><code>watch-pr/types.compile.ts</code>:</strong> Strict TypeScript proofs ensuring illegal PR merge states fail compilation.</li>
+        </ul>
+      </section>
+      <section class="card">
+        <h2><span>Bugs Turned Into Permanent Checks ${tip("Bugs Turned Into Permanent Checks", "Real issues caught while building jstack that are now blocked automatically so they cannot return.")}</span> <span class="pill purple">Zero Repeat Bugs</span></h2>
+        <ul style="margin:6px 0 0;padding-left:18px;font-size:13px">
+          <li><strong>Em-dashes in cockpit UI (PR #5 -> automated PR #11):</strong> Blocked by U+2014 gate inside <code>validate-jstack.mjs</code> §4.</li>
+          <li><strong>Real linter bypasses (PR #11):</strong> Removed <code>component_scaffold.py:69</code> bypass and locked real bypasses at 0 inside <code>validate-jstack.mjs</code> §6.</li>
+          <li><strong>UI regressions &amp; stale code maps (PR #11):</strong> Blocked in CI by <code>design_audit.py --strict</code>, <code>css-audit.js</code>, and <code>docs/code-map.md</code> diff check.</li>
+          <li><strong>Vendor leaks, broken <code>[hidden]</code> &amp; inline JS typos (PR #1-#3):</strong> Permanently blocked in <code>validate-jstack.mjs</code> and <code>html-design-system.md</code>.</li>
+        </ul>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2><span>Linter Bypasses Audit ${tip("Linter Bypasses Audit", "Exact file and line locations of every warning-silencing comment found by gather_facts.py, separating real bypasses from intentional compiler negative tests.")}</span> <span class="pill good">0 Real · 4 Intentional Proofs</span></h2>
+      <div class="table-wrap">
+        <table class="resp-table">
+          <thead><tr><th>File &amp; Line</th><th>Token</th><th>Type</th><th>Why It Exists</th></tr></thead>
+          <tbody>
+            <tr>
+              <td data-label="File"><code>skills/jstack-mode/scripts/watch-pr/types.compile.ts:76,79,82,87</code></td>
+              <td data-label="Token"><code>@ts-expect-error</code></td>
+              <td data-label="Type"><span class="pill good">Intentional Proof</span></td>
+              <td data-label="Why">Negative TypeScript assertions proving invalid PR states cannot compile.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2><span>Suggested Next Checks to Automate ${tip("Suggested Next Checks", "Track upcoming lint rules and CI improvements you want to bundle into future PRs. Selections save to localStorage.")}</span> <span class="pill info">${NEXT_CHECKS.filter(x => state.slStatus[x.id] !== "done").length} Open</span></h2>
+      <p class="muted" style="font-size:13px;margin-top:0">Convert recurring review feedback into automatic checks so future runs cannot repeat the same issue.</p>
+      ${NEXT_CHECKS.map(item => {
+        const st = state.slStatus[item.id] || "open";
+        return `<div class="sl-item" data-status="${esc(st)}">
+          <div style="flex:1 1 280px;min-width:0">
+            <div style="font-weight:700;font-size:13.5px">${esc(item.title)}</div>
+            <div class="muted" style="font-size:12.5px;margin-top:2px">${esc(item.impact)} · Found in: <code>${esc(item.source)}</code> · Effort: ${esc(item.effort)}</div>
+          </div>
+          <div class="sl-actions">
+            <button type="button" data-sl="${esc(item.id)}" data-val="queued" ${st === "queued" ? 'class="btn-primary"' : ""}>Add to Next PR</button>
+            <button type="button" data-sl="${esc(item.id)}" data-val="done" ${st === "done" ? 'class="btn-primary"' : ""}>Automated ✓</button>
+          </div>
+        </div>`;
+      }).join("")}
+    </section>
+  `;
+  stage.querySelectorAll("[data-sl]").forEach(b => b.addEventListener("click", () => {
+    const id = b.dataset.sl, val = b.dataset.val;
+    state.slStatus[id] = state.slStatus[id] === val ? "open" : val;
+    store.save(state); renderGuardrailsTab(stage);
+  }));
+}
+
+/* ================= TAB 4: INFRA & TASKS ================= */
+function renderOpsTab(stage) {
+  stage.innerHTML = `
+    <div class="two-col">
+      <section class="card">
+        <h2><span>Repo Automation &amp; Sandbox Templates ${tip("Repo Automation & Sandbox Templates", "Key scripts, CI workflows, and cloud sandbox templates that power jstack itself and target repos.")}</span> <span class="pill good">Portable · ADE-Agnostic</span></h2>
+        <p class="muted" style="font-size:13px;margin-top:0">Zero vendor lock-in: runs with Node 22, Python 3, Bash, GitHub Actions, and OpenTofu/Terraform.</p>
+        <div class="tree-box">jstack/
+├── AGENTS.md                                  # Cold-start rules &amp; Human Merge Gate
+├── PSP.md                                     # Product Strategy &amp; Avoid-List
+├── docs/system-context.md                     # Runtime profile, load &amp; invariants
+├── docs/code-map.md                           # Auto-generated module &amp; symbol map
+├── scripts/validate-jstack.mjs                # 6 deterministic repo gates (0 bypasses)
+├── .github/workflows/validate.yml             # PR CI: validator + UI audits + codemap
+├── skills/implement/SKILL.md                  # Senior engineering coding skill (4 modes)
+├── skills/system-atlas/scripts/gather_facts.py # Grounded repo JSON &amp; Code Map CLI
+└── skills/jstack-mode/scripts/worktree-audit.sh # Isolated worktree hygiene check</div>
+      </section>
+
+      <section class="card">
+        <h2><span>Active Workflow &amp; Planned Tasks ${tip("Active Workflow & Planned Tasks", "Tracks the active factory milestones for jshearin01/jstack and how each one executes.")}</span> <span class="pill info">jstack-mode</span></h2>
+        <p class="muted" style="font-size:12.5px;margin-top:0">Dogfooding jstack's own rules on every PR: interview first, single-HTML mockup before UI edits, and Human Merge Gate.</p>
+        <div class="table-wrap">
+          <table class="resp-table">
+            <thead><tr><th>Work Item</th><th>How It Runs</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr><td data-label="Work Item"><code>PR #11 · Shift-Left Gates &amp; 0 Bypasses</code></td><td data-label="Execution">Validator + CI UI/codemap gates + negative proofs</td><td data-label="Status"><span class="pill info">In Review</span></td></tr>
+              <tr><td data-label="Work Item"><code>Reusable CI pipeline lock linter</code></td><td data-label="Execution">1 agent (checks concurrency locks &amp; -lock=false)</td><td data-label="Status"><span class="pill warn">Queued</span></td></tr>
+              <tr><td data-label="Work Item"><code>Run watch-pr tsc --noEmit in CI</code></td><td data-label="Execution">1 agent (workflow update)</td><td data-label="Status"><span class="pill warn">Queued</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2><span>22 Active Skills in jstack ${tip("22 Active Skills", "17 core factory skills plus 5 domain specialists living in one flat skills/ directory, synchronized across 3 plugin manifests.")}</span> <span class="pill">17 Core + 5 Domain</span></h2>
+      <div class="two-col">
+        ${SKILL_GROUPS.map(sk => `<div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><strong>${esc(sk.name)}</strong><span class="muted">${sk.files} files</span></div>
+          <div class="muted" style="font-size:12px"><code>${esc(sk.path)}</code></div>
+          <div class="skill-meter"><div class="skill-fill" style="width:${sk.pct}%"></div></div>
+        </div>`).join("")}
+      </div>
+    </section>
+  `;
+}
+
+/* ================= TAB 5: PROTOTYPES ================= */
+function renderPrototypesTab(stage) {
+  const latest = PROTOTYPES_LIST[0];
+  stage.innerHTML = `
+    <section class="card">
+      <h2><span>Latest Interactive Mockup ${tip("Interactive UI Mockups", "Before editing production UI files (including this cockpit), agents build a single-file HTML mockup under gitignored prototypes/ with 3+ options so you can pick the direction first.")}</span> <span class="pill info">${esc(latest.pr)} · ${esc(latest.picked)}</span></h2>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="muted" style="font-size:13px"><code>prototypes/${esc(latest.name)}</code> (gitignored locally; live interactive preview below).</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" id="toggle-embed" style="min-height:32px;font-size:12.5px">${state.protoOpen ? "Hide Preview ▴" : "Show Preview ▾"}</button>
+          <button type="button" class="btn-primary" data-dl="${esc(latest.id)}" style="min-height:32px;font-size:12.5px">Download HTML</button>
+        </div>
+      </div>
+      <div class="proto-frame-wrap" ${state.protoOpen ? "" : "hidden"}>
+        <iframe class="proto-iframe" id="latest-proto-iframe" title="Latest PR #5 interactive mockup" sandbox="allow-scripts"></iframe>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Recent Mockup Archive <span class="pill">${PROTOTYPES_LIST.length} HTML files</span></h2>
+      ${PROTOTYPES_LIST.map(p => `<div class="proto-card">
+        <div>
+          <div style="font-weight:700;font-size:13.5px">${esc(p.pr)} · <code>${esc(p.name)}</code></div>
+          <div class="muted" style="font-size:12.5px">Picked: ${esc(p.picked)} · ${esc(p.status)} · ${esc(p.date)}</div>
+        </div>
+        <button type="button" data-dl="${esc(p.id)}" style="min-height:32px;font-size:12.5px">Download HTML</button>
+      </div>`).join("")}
+    </section>
+  `;
+  const iframe = document.getElementById("latest-proto-iframe");
+  if (iframe) iframe.srcdoc = latest.html;
+  document.getElementById("toggle-embed").addEventListener("click", () => { state.protoOpen = !state.protoOpen; store.save(state); renderPrototypesTab(stage); });
+  stage.querySelectorAll("[data-dl]").forEach(b => b.addEventListener("click", () => {
+    const p = PROTOTYPES_LIST.find(x => x.id === b.dataset.dl); if (!p) return;
+    try { const blob = new Blob([p.html], { type: "text/html;charset=utf-8" }); const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = p.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (_) {}
+  }));
+}
+
+/* ================= ACCESSIBLE TOOLTIP ENGINE (DESKTOP HOVER + MOBILE TAP) ================= */
+let activeTipEl = null;
+function hideTip() {
+  const pop = document.getElementById("tip-popover");
+  if (pop) pop.hidden = true;
+  if (activeTipEl) {
+    if (activeTipEl.classList && activeTipEl.classList.contains("tip-btn")) activeTipEl.setAttribute("aria-expanded", "false");
+    activeTipEl = null;
+  }
+}
+function showTip(el) {
+  const pop = document.getElementById("tip-popover");
+  if (!pop || !el) return;
+  const body = el.getAttribute("data-tip");
+  if (!body) return;
+  if (activeTipEl && activeTipEl !== el && activeTipEl.classList && activeTipEl.classList.contains("tip-btn")) {
+    activeTipEl.setAttribute("aria-expanded", "false");
+  }
+  activeTipEl = el;
+  if (el.classList && el.classList.contains("tip-btn")) el.setAttribute("aria-expanded", "true");
+  document.getElementById("tip-pop-title").textContent = el.getAttribute("data-tip-title") || "Explanation";
+  document.getElementById("tip-pop-body").textContent = body;
+  pop.hidden = false;
+  if (!isMobile()) {
+    const r = el.getBoundingClientRect();
+    const pw = Math.min(310, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, r.left - pw / 2 + r.width / 2));
+    const top = r.bottom + 8 + 115 > window.innerHeight ? Math.max(12, r.top - 115) : r.bottom + 8;
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+  }
+}
+document.addEventListener("click", e => {
+  const btn = e.target.closest ? e.target.closest(".tip-btn") : null;
+  if (btn) {
+    e.stopPropagation();
+    if (activeTipEl === btn && !document.getElementById("tip-popover").hidden) hideTip();
+    else showTip(btn);
+    return;
+  }
+  if (!e.target.closest || !e.target.closest("#tip-popover")) hideTip();
+});
+document.addEventListener("mouseover", e => {
+  if (isMobile()) return;
+  const target = e.target.closest ? e.target.closest(".tip-btn, .svg-node[data-tip]") : null;
+  if (target) showTip(target);
+});
+document.addEventListener("mouseout", e => {
+  if (isMobile()) return;
+  const target = e.target.closest ? e.target.closest(".tip-btn, .svg-node[data-tip]") : null;
+  if (target && activeTipEl === target) {
+    const next = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest(".tip-btn, .svg-node[data-tip]") : null;
+    if (next !== target) hideTip();
+  }
+});
+document.getElementById("tip-pop-close").addEventListener("click", hideTip);
+
+/* ================= MASTER CONTROLLER ================= */
+function renderNavigation() {
+  document.getElementById("v3-deck-grid").hidden = !state.deckOpen;
+  document.getElementById("v3-toggle-deck").textContent = state.deckOpen ? "Details ▴" : "Details ▾";
+  document.getElementById("v3-toggle-deck").setAttribute("aria-expanded", String(state.deckOpen));
+  document.getElementById("v3-tabs").innerHTML = TABS.map(t => `
+    <button type="button" class="v3-tab-btn" role="tab" data-tab="${t.id}" aria-selected="${state.tab === t.id}">
+      <span class="desktop-only">${esc(t.label)}</span>
+      <span class="mobile-only-inline">${t.icon}<br>${esc(t.short)}</span>
+      <span class="pill">${esc(t.badge)}</span>
+    </button>
+  `).join("");
+  document.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => {
+    hideTip(); state.tab = b.dataset.tab; store.save(state); renderApp();
+  }));
+}
+
+function renderApp() {
+  hideTip();
+  updateOwnedBadge();
+  renderNavigation();
+  const stage = document.getElementById("dep-explorer");
+  if (state.tab === "status") renderStatusTab(stage);
+  else if (state.tab === "arch") renderArchTab(stage);
+  else if (state.tab === "guardrails") renderGuardrailsTab(stage);
+  else if (state.tab === "ops") renderOpsTab(stage);
+  else if (state.tab === "prototypes") renderPrototypesTab(stage);
+}
+
+document.getElementById("mobile-gear").addEventListener("click", e => { const dr = document.getElementById("mobile-drawer"); dr.hidden = !dr.hidden; e.currentTarget.setAttribute("aria-expanded", String(!dr.hidden)); });
+document.querySelectorAll("[data-theme-btn]").forEach(b => b.addEventListener("click", () => { state.theme = isDark() ? "light" : "dark"; applyTheme(state.theme); store.save(state); renderApp(); }));
+document.querySelectorAll("[data-reset-btn]").forEach(b => b.addEventListener("click", () => { store.clear(); state = DEFAULT_STATE(); applyTheme(null); renderApp(); }));
+document.getElementById("v3-toggle-deck").addEventListener("click", () => { state.deckOpen = !state.deckOpen; store.save(state); renderNavigation(); });
+document.getElementById("v3-jump-arch").addEventListener("click", () => { state.tab = "arch"; store.save(state); renderApp(); });
+document.getElementById("v3-jump-proto").addEventListener("click", () => { state.tab = "prototypes"; store.save(state); renderApp(); });
+
+let lastMob = isMobile();
+window.addEventListener("resize", () => { hideTip(); const now = isMobile(); if (now !== lastMob) { lastMob = now; if (state.tab === "arch") renderArchTab(document.getElementById("dep-explorer")); } });
+window.addEventListener("themechange", () => renderApp());
+window.addEventListener("keydown", e => {
+  if (e.key === "Escape") { hideTip(); return; }
+  if (document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
+  if (e.key === "1") { state.tab = "status"; store.save(state); renderApp(); }
+  else if (e.key === "2") { state.tab = "arch"; store.save(state); renderApp(); }
+  else if (e.key === "3") { state.tab = "guardrails"; store.save(state); renderApp(); }
+  else if (e.key === "4") { state.tab = "ops"; store.save(state); renderApp(); }
+  else if (e.key === "5") { state.tab = "prototypes"; store.save(state); renderApp(); }
+});
+
+renderApp();
+</script>
+</body>
+</html>
