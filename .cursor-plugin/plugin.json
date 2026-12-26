@@ -1,0 +1,23 @@
+{
+  "name": "jstack",
+  "displayName": "jstack",
+  "version": "1.0.0",
+  "description": "ADE-agnostic Product Management, Architecture, Engineering, DevOps, and AI Software Factory skill stack.",
+  "author": {
+    "name": "John Shearin"
+  },
+  "homepage": "https://github.com/jshearin01/jstack",
+  "repository": "https://github.com/jshearin01/jstack",
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "category": "developer-tools",
+  "tags": [
+    "software-factory",
+    "product-management",
+    "architecture",
+    "verification",
+    "devops"
+  ],
+  "skills": "./skills/",
+  "agents": "./agents/"
+}

@@ -1,0 +1,13 @@
+{
+  "name": "jstack",
+  "version": "1.0.0",
+  "description": "ADE-agnostic Product Management, Architecture, Engineering, DevOps, and AI Software Factory skill stack.",
+  "author": {
+    "name": "John Shearin"
+  },
+  "homepage": "https://github.com/jshearin01/jstack",
+  "repository": "https://github.com/jshearin01/jstack",
+  "license": "MIT",
+  "skills": "./skills/",
+  "agents": "./agents/"
+}

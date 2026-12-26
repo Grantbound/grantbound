@@ -1,0 +1,25 @@
+{
+  "name": "jstack",
+  "version": "1.0.0",
+  "description": "ADE-agnostic Product Management, Architecture, Engineering, DevOps, and AI Software Factory skill stack. Start from a Product Strategy Philosophy (PSP), build executable vertical-slice specs and single-HTML prototypes, provision ephemeral Terraform cloud dev environments, and ship verified software.",
+  "author": {
+    "name": "John Shearin"
+  },
+  "homepage": "https://github.com/jshearin01/jstack",
+  "repository": "https://github.com/jshearin01/jstack",
+  "license": "MIT",
+  "skills": "./skills/",
+  "agents": "./agents/",
+  "keywords": [
+    "jstack",
+    "software-factory",
+    "product-management",
+    "product-strategy-philosophy",
+    "spec-driven-development",
+    "terraform",
+    "cloud-dev-env",
+    "agent-skills",
+    "multi-agent",
+    "verification"
+  ]
+}
