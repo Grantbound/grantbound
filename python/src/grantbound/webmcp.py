@@ -132,6 +132,7 @@ def project_to_web_mcp_tools(
     options: WebMcpBridgeOptions,
     *,
     is_disposed: Callable[[], bool] | None = None,
+    signal: AbortSignal | None = None,
 ) -> list[WebMcpToolDescriptor]:
     base_context: RequestContext = {"channel": "webmcp", **(options.context or {})}
     descriptors: list[WebMcpToolDescriptor] = []
@@ -160,13 +161,14 @@ def project_to_web_mcp_tools(
             )
             if is_disposed is not None and is_disposed():
                 raise RuntimeError("GB_WEBMCP_DISPOSED")
+            snapped_input = prepared.request.input
             confirmation: Confirmation | None = None
             if prepared.requires_confirmation and options.confirm_action is not None:
                 confirmation = await maybe_await(
                     options.confirm_action(
                         {
                             "capability": _cap,
-                            "input": input_value,
+                            "input": snapped_input,
                             "input_hash": prepared.input_hash,
                             "inputHash": prepared.input_hash,
                             "request_id": prepared.request.request_id,
@@ -177,34 +179,35 @@ def project_to_web_mcp_tools(
                 )
             if is_disposed is not None and is_disposed():
                 raise RuntimeError("GB_WEBMCP_DISPOSED")
-            # Use the view's minted action_token once, then mint a fresh token via project() on subsequent calls.
+            # Use the view's minted action_token once, then mint a single-capability token on subsequent calls.
             action_token = _tok_box[0]
             _tok_box[0] = None
             if not action_token:
-                refreshed = await options.grantbound.project(
+                action_token = await options.grantbound.issue_capability_action_token(
                     subject=options.subject,
-                    goal=options.goal,
+                    capability=_cap.id,
                     scope=options.scope,
                     context=base_context,
-                    issue_tokens=True,
                 )
-                matched_cap = next((c for c in refreshed.capabilities if c.id == _cap.id), None)
-                action_token = matched_cap.action_token if matched_cap is not None else None
             if is_disposed is not None and is_disposed():
                 raise RuntimeError("GB_WEBMCP_DISPOSED")
             eff_idemp = idempotency_key
             if eff_idemp is None and isinstance(exec_options, dict):
                 eff_idemp = exec_options.get("idempotency_key", exec_options.get("idempotencyKey"))
+            eff_signal = signal
+            if isinstance(exec_options, dict) and exec_options.get("signal") is not None:
+                eff_signal = exec_options["signal"]
             return await options.grantbound.execute_with_result(
                 request_id=prepared.request.request_id,
                 subject=options.subject,
                 capability=_cap.id,
-                input=input_value,
+                input=snapped_input,
                 scope=options.scope,
                 purpose=base_context.get("purpose"),
                 action_token=action_token,
                 confirmation=confirmation,
                 idempotency_key=eff_idemp,
+                signal=eff_signal,
                 context=base_context,
             )
 
@@ -226,12 +229,15 @@ async def bind_web_mcp_context(
     options: WebMcpBridgeOptions,
 ) -> BoundWebMcpContext:
     base_context: RequestContext = {"channel": "webmcp", **(options.context or {})}
+    bound_loop = asyncio.get_running_loop()
     active_controller: AbortController | None = None
     active_names: list[str] = []
     current_view: AuthorizedView
     current_tools: list[WebMcpToolDescriptor] = []
     disposed = False
     sync_lock = asyncio.Lock()
+    sync_dirty = False
+    active_sync_task: asyncio.Task[AuthorizedView] | None = None
 
     def _clear_registered() -> None:
         nonlocal active_controller, active_names
@@ -240,7 +246,10 @@ async def bind_web_mcp_context(
             active_controller = None
         if hasattr(model_context, "unregister_tool") and callable(model_context.unregister_tool):
             for name in active_names:
-                model_context.unregister_tool(name)
+                try:
+                    model_context.unregister_tool(name)
+                except Exception:
+                    pass
         active_names = []
 
     async def _run_sync() -> AuthorizedView:
@@ -259,44 +268,79 @@ async def bind_web_mcp_context(
         current_view = next_view
         controller = AbortController()
         active_controller = controller
+        def _is_disposed(c: AbortController = controller) -> bool:
+            return disposed or c.signal.aborted
+
         current_tools = project_to_web_mcp_tools(
             current_view,
             options,
-            is_disposed=lambda c=controller: disposed or c.signal.aborted,
+            is_disposed=_is_disposed,
+            signal=controller.signal,
         )
-        for tool in current_tools:
-            model_context.register_tool(tool, signal=controller.signal)
-            active_names.append(tool.name)
+        try:
+            for tool in current_tools:
+                model_context.register_tool(tool, signal=controller.signal)
+                active_names.append(tool.name)
+        except BaseException:
+            _clear_registered()
+            raise
         return current_view
 
     async def _sync() -> AuthorizedView:
+        nonlocal sync_dirty
         async with sync_lock:
-            return await _run_sync()
+            while True:
+                sync_dirty = False
+                view = await _run_sync()
+                if not sync_dirty or disposed:
+                    return view
 
     current_view = await _sync()
+
+    def _schedule_coalesced_sync() -> None:
+        nonlocal sync_dirty, active_sync_task
+        if disposed:
+            return
+        sync_dirty = True
+        if active_sync_task is not None and not active_sync_task.done():
+            return
+
+        async def _safe_sync() -> AuthorizedView:
+            try:
+                return await _sync()
+            except asyncio.CancelledError:
+                return current_view
+            except Exception as exc:
+                logger.error("Grantbound WebMCP sync failed: %s", exc)
+                return current_view
+
+        active_sync_task = bound_loop.create_task(_safe_sync())
 
     def _on_invalidation(_ev: Any) -> None:
         if disposed:
             return
         try:
-            loop = asyncio.get_running_loop()
-
-            async def _safe_sync() -> None:
-                try:
-                    await _sync()
-                except Exception as exc:
-                    logger.error("Grantbound WebMCP sync failed: %s", exc)
-
-            loop.create_task(_safe_sync())
+            running = asyncio.get_running_loop()
+            if running is bound_loop:
+                _schedule_coalesced_sync()
+                return
         except RuntimeError:
             pass
+        if not bound_loop.is_closed():
+            try:
+                bound_loop.call_soon_threadsafe(_schedule_coalesced_sync)
+            except RuntimeError:
+                pass
 
     unsubscribe = options.grantbound.subscribe_view(_on_invalidation)
 
     def _dispose() -> None:
-        nonlocal disposed
+        nonlocal disposed, active_sync_task
         disposed = True
         unsubscribe()
+        if active_sync_task is not None and not active_sync_task.done():
+            active_sync_task.cancel()
+            active_sync_task = None
         _clear_registered()
 
     return BoundWebMcpContext(

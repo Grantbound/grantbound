@@ -37,9 +37,15 @@ class CapabilityRegistry:
         self._resources: dict[str, Resource] = {}
 
     def register(self, resource: Resource) -> None:
-        self._resources[resource.id] = resource
         if self._grantbound is not None:
             self._grantbound.register(resource)
+            return
+        self._resources[resource.id] = resource
+
+    def unregister(self, resource_id: str) -> bool:
+        if self._grantbound is not None:
+            return self._grantbound.unregister(resource_id)
+        return self._resources.pop(resource_id, None) is not None
 
     def get(self, resource_id: str, version: str | None = None) -> Resource | None:
         res = self._grantbound.get_resource(resource_id) if self._grantbound is not None else self._resources.get(resource_id)
@@ -67,13 +73,11 @@ class CapabilityRegistry:
         context: RequestContext | None = None,
         scope: Scope | None = None,
     ) -> list[Resource]:
-        all_resources = self.list()
-        if subject is None:
-            return [] if self._grantbound is not None else all_resources
-        if self._grantbound is None:
+        # Fail closed when no subject or Grantbound instance is provided
+        if subject is None or self._grantbound is None:
             return []
         ctx = dict(context or {})
-        return [res for res in all_resources if self._grantbound.is_discoverable_sync(res, subject, ctx, scope)]
+        return [res for res in self.list() if self._grantbound.is_discoverable_sync(res, subject, ctx, scope)]
 
     def validate(self, resource_id: str, input_value: Any) -> list[str]:
         res = self.get(resource_id)
@@ -147,15 +151,16 @@ class PolicyEngine:
         request: AuthorizationRequest,
         evaluator: Callable[[AuthorizationRequest], Union[Decision, Awaitable[Decision]]],
     ) -> Union[dict[str, Any], Awaitable[dict[str, Any]]]:
+        pre_matched = self.matching(request)
         decision = evaluator(request)
         if inspect.isawaitable(decision):
 
             async def _resolve() -> dict[str, Any]:
                 val = await decision
-                return {"decision": val, "matchedPolicies": self.matching(request)}
+                return {"decision": val, "matchedPolicies": pre_matched}
 
             return _resolve()
-        return {"decision": decision, "matchedPolicies": self.matching(request)}
+        return {"decision": decision, "matchedPolicies": pre_matched}
 
     def invalidate(self, _cache_key: str | None = None) -> None:
         return None
@@ -257,7 +262,9 @@ class Executor:
         prepared: PreparedActionResult,
         confirmation: Confirmation | Mapping[str, Any] | None = None,
     ) -> Receipt:
-        return await self._grantbound.execute(prepared.request, confirmation=confirmation)
+        if confirmation is not None:
+            return await self._grantbound.execute(prepared.request, confirmation=confirmation)
+        return await self._grantbound.execute(prepared.request)
 
 
 @dataclass

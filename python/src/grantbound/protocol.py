@@ -22,6 +22,9 @@ from .runtime import (
 )
 
 MAX_MEMORY_ACTION_TOKENS = 4096
+MAX_MEMORY_ACTION_TOKENS_PER_SUBJECT = 256
+MAX_ACTION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000
+MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
 
 
 @dataclass
@@ -56,6 +59,7 @@ class ActionTokenService(Protocol):
         subject_id: str,
         audience: str,
         policy_version: str,
+        consume: bool = True,
     ) -> ActionTokenClaims: ...
 
     def revoke(self, token: str) -> None: ...
@@ -83,7 +87,12 @@ class MemoryActionTokenService:
         expires_at: str,
         audience: str,
     ) -> str:
-        self._prune(float(dt_to_epoch_ms(_utc_now())))
+        now_ms = float(dt_to_epoch_ms(_utc_now()))
+        self._prune(now_ms)
+        subject_tokens = [tok for tok, c in self._tokens.items() if c.subject_id == subject_id]
+        while len(subject_tokens) >= MAX_MEMORY_ACTION_TOKENS_PER_SUBJECT:
+            oldest = subject_tokens.pop(0)
+            self._tokens.pop(oldest, None)
         token = f"gb_at_{_b64url_encode(secrets.token_bytes(24))}"
         if len(self._tokens) >= MAX_MEMORY_ACTION_TOKENS:
             self._tokens.popitem(last=False)
@@ -106,10 +115,21 @@ class MemoryActionTokenService:
         subject_id: str,
         audience: str,
         policy_version: str,
+        consume: bool = True,
     ) -> ActionTokenClaims:
         claims = self._tokens.get(token)
+        now_ms = float(dt_to_epoch_ms(_utc_now()))
         exp_ms = parse_timestamp_ms(claims.expires_at) if claims is not None else math.nan
-        if claims is None or not math.isfinite(exp_ms) or exp_ms <= float(dt_to_epoch_ms(_utc_now())):
+        iat_ms = parse_timestamp_ms(claims.issued_at) if claims is not None else math.nan
+        if (
+            claims is None
+            or not math.isfinite(exp_ms)
+            or not math.isfinite(iat_ms)
+            or exp_ms <= now_ms
+            or exp_ms <= iat_ms
+            or iat_ms > now_ms + MAX_CLOCK_SKEW_MS
+            or (exp_ms - iat_ms) > MAX_ACTION_TOKEN_TTL_MS
+        ):
             raise ValueError("INVALID_ACTION_TOKEN")
         if (
             claims.capability_id != capability_id
@@ -118,6 +138,8 @@ class MemoryActionTokenService:
             or claims.policy_version != policy_version
         ):
             raise ValueError("INVALID_ACTION_TOKEN")
+        if consume:
+            self._tokens.pop(token, None)
         return claims
 
     def revoke(self, token: str) -> None:
@@ -142,8 +164,12 @@ class RenderResult:
     action_tokens: list[str] | None = None
 
 
-def capability_to_tool(capability: AuthorizedCapability) -> dict[str, Any]:
-    return {
+def capability_to_tool(
+    capability: AuthorizedCapability,
+    *,
+    include_action_token: bool = False,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
         "name": capability.id,
         "description": capability.description if capability.description is not None else f"{capability.id} ({capability.risk} risk)",
         "inputSchema": capability.input_schema,
@@ -151,8 +177,14 @@ def capability_to_tool(capability: AuthorizedCapability) -> dict[str, Any]:
         "risk": capability.risk,
         "sideEffects": list(capability.side_effects),
         "confirmation": capability.confirmation,
-        "actionToken": capability.action_token,
     }
+    if capability.provenance_tags:
+        out["provenanceTags"] = list(capability.provenance_tags)
+    if capability.obligations:
+        out["obligations"] = list(capability.obligations)
+    if include_action_token and capability.action_token is not None:
+        out["actionToken"] = capability.action_token
+    return out
 
 
 def build_execution_request(
