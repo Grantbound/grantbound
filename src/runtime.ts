@@ -314,6 +314,18 @@ export function verifyReceiptChain(
     }
 
     if (receipt.scrubbed) {
+      if (
+        receipt.onBehalfOf !== undefined
+        || receipt.delegationChain !== undefined
+        || receipt.approvedBy !== undefined
+        || receipt.provenance !== undefined
+        || receipt.inputHash !== undefined
+        || receipt.resultSummary !== undefined
+        || receipt.reversibleBy !== undefined
+        || receipt.confirmation !== undefined
+      ) {
+        return { valid: false, checked, brokenAtSeq: receipt.seq, brokenReceiptId: receipt.id };
+      }
       if (typeof receipt.contentHash === 'string' && HEX_64_RE.test(receipt.contentHash)) {
         const expected = computeReceiptHash(receipt, prevHash);
         if (!hashesMatch(receipt.eventHash, expected)) {
@@ -358,6 +370,7 @@ export class MemoryReceiptSink implements ReceiptSink {
   private chainAnchorSeq: number | undefined = 1;
   private lastHash = GENESIS_RECEIPT_HASH;
   private nextSeq = 0;
+  private appendChain: Promise<void> = Promise.resolve();
 
   constructor(options: { maxEntries?: number; hashChain?: boolean } = {}) {
     this.maxEntries = options.maxEntries ?? DEFAULT_MAX_MEMORY_RECEIPTS;
@@ -365,43 +378,47 @@ export class MemoryReceiptSink implements ReceiptSink {
   }
 
   async appendWithSigner(receipt: Receipt, signer?: (receipt: Receipt) => string | Promise<string>): Promise<void> {
-    const prevLastHash = this.lastHash;
-    const prevNextSeq = this.nextSeq;
-    let assignedChain = false;
-    if (this.hashChain && !receipt.eventHash) {
-      const seq = this.nextSeq + 1;
-      const prevHash = this.lastHash;
-      receipt.seq = seq;
-      receipt.prevHash = prevHash;
-      receipt.contentHash = computeReceiptContentHash(receipt);
-      receipt.eventHash = computeReceiptHash(receipt, prevHash);
-      assignedChain = true;
-    }
-    try {
-      if (signer) {
-        receipt.signature = await signer(receipt);
+    const task = this.appendChain.then(async () => {
+      const prevLastHash = this.lastHash;
+      const prevNextSeq = this.nextSeq;
+      let assignedChain = false;
+      if (this.hashChain && !receipt.eventHash) {
+        const seq = this.nextSeq + 1;
+        const prevHash = this.lastHash;
+        receipt.seq = seq;
+        receipt.prevHash = prevHash;
+        receipt.contentHash = computeReceiptContentHash(receipt);
+        receipt.eventHash = computeReceiptHash(receipt, prevHash);
+        assignedChain = true;
       }
-      if (assignedChain) {
-        this.nextSeq = receipt.seq!;
-        this.lastHash = receipt.eventHash!;
-      } else if (receipt.eventHash) {
-        this.lastHash = receipt.eventHash;
-        if (typeof receipt.seq === 'number' && receipt.seq > this.nextSeq) this.nextSeq = receipt.seq;
-      }
-      this.entries.push(cloneReceipt(receipt));
-      if (this.maxEntries > 0 && this.entries.length > this.maxEntries) {
-        const dropped = this.entries.splice(0, this.entries.length - this.maxEntries);
-        const lastDropped = dropped[dropped.length - 1];
-        if (lastDropped?.eventHash) {
-          this.chainAnchorHash = lastDropped.eventHash;
-          this.chainAnchorSeq = typeof lastDropped.seq === 'number' ? lastDropped.seq + 1 : undefined;
+      try {
+        if (signer) {
+          receipt.signature = await signer(receipt);
         }
+        if (assignedChain) {
+          this.nextSeq = receipt.seq!;
+          this.lastHash = receipt.eventHash!;
+        } else if (receipt.eventHash) {
+          this.lastHash = receipt.eventHash;
+          if (typeof receipt.seq === 'number' && receipt.seq > this.nextSeq) this.nextSeq = receipt.seq;
+        }
+        this.entries.push(cloneReceipt(receipt));
+        if (this.maxEntries > 0 && this.entries.length > this.maxEntries) {
+          const dropped = this.entries.splice(0, this.entries.length - this.maxEntries);
+          const lastDropped = dropped[dropped.length - 1];
+          if (lastDropped?.eventHash) {
+            this.chainAnchorHash = lastDropped.eventHash;
+            this.chainAnchorSeq = typeof lastDropped.seq === 'number' ? lastDropped.seq + 1 : undefined;
+          }
+        }
+      } catch (error) {
+        this.lastHash = prevLastHash;
+        this.nextSeq = prevNextSeq;
+        throw error;
       }
-    } catch (error) {
-      this.lastHash = prevLastHash;
-      this.nextSeq = prevNextSeq;
-      throw error;
-    }
+    });
+    this.appendChain = task.catch(() => {});
+    return task;
   }
 
   async append(receipt: Receipt) {
@@ -468,44 +485,53 @@ export class PersistentReceiptSink implements ReceiptSink {
   }
 
   async hydrate(): Promise<void> {
-    const fetchLimit = this.maxMirrorEntries > 0 ? this.maxMirrorEntries + 1 : undefined;
-    const existing = await this.persistence.receipts(fetchLimit !== undefined ? { limit: fetchLimit } : {});
-    // persistence.receipts() returns newest-first; restore deterministic chronological order in mirror
-    const chronological = [...existing].reverse().sort((a, b) => {
-      if (typeof a.seq === 'number' && typeof b.seq === 'number' && a.seq !== b.seq) return a.seq - b.seq;
-      return a.createdAt.localeCompare(b.createdAt);
-    });
-    this.mirror.length = 0;
-    this.seen.clear();
-    this.chainAnchorHash = GENESIS_RECEIPT_HASH;
-    this.chainAnchorSeq = 1;
-    this.lastHash = GENESIS_RECEIPT_HASH;
-    this.nextSeq = 0;
-    for (const r of chronological) {
-      if (this.seen.has(r.id)) continue;
-      this.seen.add(r.id);
-      this.mirror.push(cloneReceipt(r));
-      if (r.eventHash) this.lastHash = r.eventHash;
-      if (typeof r.seq === 'number' && r.seq > this.nextSeq) this.nextSeq = r.seq;
-    }
-    // Only shift chainAnchorHash when mirror eviction actually occurred; never hide head truncation!
-    if (this.maxMirrorEntries > 0 && this.mirror.length > this.maxMirrorEntries) {
-      const dropped = this.mirror.splice(0, this.mirror.length - this.maxMirrorEntries);
-      for (const r of dropped) this.seen.delete(r.id);
-      const lastDropped = dropped[dropped.length - 1];
-      if (lastDropped?.eventHash) {
-        this.chainAnchorHash = lastDropped.eventHash;
-        this.chainAnchorSeq = typeof lastDropped.seq === 'number' ? lastDropped.seq + 1 : undefined;
+    const task = this.appendChain.then(async () => {
+      const fetchLimit = this.maxMirrorEntries > 0 ? this.maxMirrorEntries + 1 : undefined;
+      const existing = await this.persistence.receipts(fetchLimit !== undefined ? { limit: fetchLimit } : {});
+      // persistence.receipts() returns newest-first; restore deterministic chronological order in mirror
+      const chronological = [...existing].reverse().sort((a, b) => {
+        if (typeof a.seq === 'number' && typeof b.seq === 'number' && a.seq !== b.seq) return a.seq - b.seq;
+        return a.createdAt.localeCompare(b.createdAt);
+      });
+      this.mirror.length = 0;
+      this.seen.clear();
+      this.chainAnchorHash = GENESIS_RECEIPT_HASH;
+      this.chainAnchorSeq = 1;
+      this.lastHash = GENESIS_RECEIPT_HASH;
+      this.nextSeq = 0;
+      for (const r of chronological) {
+        if (this.seen.has(r.id)) continue;
+        this.seen.add(r.id);
+        this.mirror.push(cloneReceipt(r));
+        if (r.eventHash) this.lastHash = r.eventHash;
+        if (typeof r.seq === 'number' && r.seq > this.nextSeq) this.nextSeq = r.seq;
       }
-    }
+      // Only shift chainAnchorHash when mirror eviction actually occurred; never hide head truncation!
+      if (this.maxMirrorEntries > 0 && this.mirror.length > this.maxMirrorEntries) {
+        const dropped = this.mirror.splice(0, this.mirror.length - this.maxMirrorEntries);
+        for (const r of dropped) this.seen.delete(r.id);
+        const lastDropped = dropped[dropped.length - 1];
+        if (lastDropped?.eventHash) {
+          this.chainAnchorHash = lastDropped.eventHash;
+          this.chainAnchorSeq = typeof lastDropped.seq === 'number' ? lastDropped.seq + 1 : undefined;
+        }
+      }
+    });
+    this.appendChain = task.catch(() => {});
+    return task;
   }
 
   async appendWithSigner(receipt: Receipt, signer?: (receipt: Receipt) => string | Promise<string>): Promise<void> {
     const isSeqConflictOrBusy = (err: unknown): boolean => {
       const code = (err && typeof err === 'object' && 'code' in err) ? String((err as { code?: unknown }).code) : '';
-      if (code === '23505' || code === '40001') return true;
+      const constraint = (err && typeof err === 'object' && 'constraint' in err) ? String((err as { constraint?: unknown }).constraint) : '';
       const msg = err instanceof Error ? err.message : String(err);
-      return /UNIQUE constraint failed:.*gb_receipts\.seq|gb_receipts_seq_unique|duplicate key.*gb_receipts|SQLITE_BUSY|database is locked|23505|serialization failure/i.test(msg);
+      if (code === '40001') return true;
+      if (code === '23505') {
+        if (constraint) return /seq/i.test(constraint);
+        return /gb_receipts_seq_unique|gb_receipts\.seq|\(seq\)/i.test(msg);
+      }
+      return /UNIQUE constraint failed:.*gb_receipts\.seq|gb_receipts_seq_unique|SQLITE_BUSY|database is locked|serialization failure/i.test(msg);
     };
 
     const refreshChainHead = async (): Promise<void> => {
@@ -534,7 +560,7 @@ export class PersistentReceiptSink implements ReceiptSink {
       const prevLastHash = this.lastHash;
       const prevNextSeq = this.nextSeq;
       const shouldAssignChain = this.hashChain && !receipt.eventHash;
-      const maxAttempts = shouldAssignChain ? 12 : 1;
+      const maxAttempts = shouldAssignChain ? 32 : 1;
 
       try {
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -687,7 +713,11 @@ export function wrapUntrustedData(
   const rawTag = opts.tag && /^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(opts.tag) ? opts.tag : 'untrusted_data';
   const rawNonce = opts.nonce && /^[a-zA-Z0-9_-]{6,64}$/.test(opts.nonce) ? opts.nonce : randomBytes(12).toString('hex');
   let cleaned = typeof text === 'string'
-    ? text.replace(BIDI_CONTROL_RE, '').replace(DANGEROUS_CONTROL_RE, '')
+    ? text
+      .replace(ANSI_ESCAPE_RE, '')
+      .replace(BIDI_CONTROL_RE, '')
+      .replace(ZERO_WIDTH_SPOOF_RE, '')
+      .replace(DANGEROUS_CONTROL_RE, '')
     : '';
   if (typeof opts.maxLength === 'number' && Number.isFinite(opts.maxLength) && opts.maxLength > 0 && cleaned.length > opts.maxLength) {
     cleaned = cleaned.slice(0, Math.floor(opts.maxLength));
@@ -1289,10 +1319,15 @@ export function isSafeRegexPattern(pattern: string): boolean {
     bodyDomain: CharDomain;
   }
 
+  const MAX_SEQUENTIAL_OPTIONAL_QUANTIFIERS = 4;
+  const MAX_TOTAL_OPTIONAL_QUANTIFIERS = 10;
+
   const groupStack: GroupFrame[] = [];
   let consecutiveQuantifier = false;
   let totalUnboundedQuantifiers = 0;
   let sequentialUnboundedCount = 0;
+  let totalOptionalQuantifiers = 0;
+  let sequentialOptionalCount = 0;
   let reachableQuantified: CharDomain = EMPTY_DOMAIN;
   let lastAtomDomain: CharDomain | null = null;
   let lastPoppedEntryReachable: CharDomain | null = null;
@@ -1316,6 +1351,7 @@ export function isSafeRegexPattern(pattern: string): boolean {
       if (next !== '+' && next !== '*' && next !== '?' && next !== '{') {
         reachableQuantified = EMPTY_DOMAIN;
         sequentialUnboundedCount = 0;
+        sequentialOptionalCount = 0;
       }
       const top = groupStack[groupStack.length - 1];
       if (top) top.bodyDomain = unionDomains(top.bodyDomain, atomDomain);
@@ -1333,6 +1369,7 @@ export function isSafeRegexPattern(pattern: string): boolean {
       if (next !== '+' && next !== '*' && next !== '?' && next !== '{') {
         reachableQuantified = EMPTY_DOMAIN;
         sequentialUnboundedCount = 0;
+        sequentialOptionalCount = 0;
       }
       const top = groupStack[groupStack.length - 1];
       if (top) top.bodyDomain = unionDomains(top.bodyDomain, parsed.domain);
@@ -1358,16 +1395,8 @@ export function isSafeRegexPattern(pattern: string): boolean {
           if (closeAngle === -1) return false;
           i = closeAngle;
         } else {
-          // Inline flags e.g. (?i:...) or (?i)
-          let j = i + 2;
-          while (j < pattern.length && /[a-zA-Z-]/.test(pattern[j]!)) j++;
-          if (pattern[j] === ':') i = j;
-          else if (pattern[j] === ')') {
-            i = j;
-            continue;
-          } else {
-            return false;
-          }
+          // Reject inline flags (e.g. (?x), (?i), (?s)) that alter whitespace, case, or dot semantics
+          return false;
         }
       }
       if (isLookahead && groupStack.some(g => g.isLookahead)) return false;
@@ -1399,6 +1428,7 @@ export function isSafeRegexPattern(pattern: string): boolean {
         reachableQuantified = EMPTY_DOMAIN;
         sequentialUnboundedCount = 0;
       }
+      sequentialOptionalCount = 0;
       consecutiveQuantifier = false;
       lastAtomDomain = null;
       lastPoppedEntryReachable = null;
@@ -1436,7 +1466,7 @@ export function isSafeRegexPattern(pattern: string): boolean {
 
     if (ch === '+' || ch === '*' || ch === '{') {
       if (consecutiveQuantifier) return false;
-      let isUnbounded = ch === '+' || ch === '*';
+      let isVariable = ch === '+' || ch === '*';
       let isNullable = ch === '*';
       let isExactNonEmpty = false;
       if (ch === '{') {
@@ -1451,13 +1481,13 @@ export function isSafeRegexPattern(pattern: string): boolean {
         if (maxRaw !== undefined && maxRaw !== '' && (!Number.isFinite(maxVal) || maxVal > MAX_BOUNDED_QUANTIFIER || maxVal < minVal)) {
           return false;
         }
-        if (maxRaw === '') isUnbounded = true;
+        if (maxRaw === '' || maxVal > minVal) isVariable = true;
         if (minVal === 0) isNullable = true;
-        if (maxRaw === undefined && minVal >= 1) isExactNonEmpty = true;
+        if (maxVal === minVal && minVal >= 1) isExactNonEmpty = true;
         i = closeIdx;
       }
       const atom = lastAtomDomain ?? DOT_DOMAIN;
-      if (isUnbounded) {
+      if (isVariable) {
         totalUnboundedQuantifiers++;
         if (totalUnboundedQuantifiers > MAX_TOTAL_UNBOUNDED_QUANTIFIERS) return false;
         sequentialUnboundedCount++;
@@ -1475,6 +1505,7 @@ export function isSafeRegexPattern(pattern: string): boolean {
       } else if (isExactNonEmpty) {
         reachableQuantified = EMPTY_DOMAIN;
         sequentialUnboundedCount = 0;
+        sequentialOptionalCount = 0;
       } else if (isNullable && lastPoppedEntryReachable) {
         reachableQuantified = unionDomains(reachableQuantified, lastPoppedEntryReachable);
         sequentialUnboundedCount = Math.max(sequentialUnboundedCount, lastPoppedEntrySeqCount);
@@ -1492,6 +1523,10 @@ export function isSafeRegexPattern(pattern: string): boolean {
         consecutiveQuantifier = false;
       } else {
         // Optional quantifier on preceding atom or group (e.g. a? or (ab)?)
+        totalOptionalQuantifiers++;
+        if (totalOptionalQuantifiers > MAX_TOTAL_OPTIONAL_QUANTIFIERS) return false;
+        sequentialOptionalCount++;
+        if (sequentialOptionalCount > MAX_SEQUENTIAL_OPTIONAL_QUANTIFIERS) return false;
         const top = groupStack[groupStack.length - 1];
         if (top) top.hasQuantifier = true;
         if (lastPoppedEntryReachable) {
@@ -1517,6 +1552,7 @@ export function isSafeRegexPattern(pattern: string): boolean {
     if (next !== '+' && next !== '*' && next !== '?' && next !== '{') {
       reachableQuantified = EMPTY_DOMAIN;
       sequentialUnboundedCount = 0;
+      sequentialOptionalCount = 0;
     }
     const top = groupStack[groupStack.length - 1];
     if (top) top.bodyDomain = unionDomains(top.bodyDomain, atomDomain);
@@ -1890,14 +1926,18 @@ interface PreparedEntry {
 interface ActiveSubscription {
   request: { subject: Subject; resource: string; events: string[]; scope?: Scope; purpose?: string; delegation?: DelegationGrant; context: RequestContext };
   decision: Decision;
-  confirmed: boolean;
+  confirmedMode: ConfirmationMode;
   eventCallbacks: Set<(event: ResourceEvent) => void>;
   accessRemovedCallbacks: Set<(event: ResourceEvent) => void>;
   closed: boolean;
 }
 
+const NAIVE_ISO_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/;
+
 function parseTimestampMs(value: string): number {
-  const ms = Date.parse(value);
+  const trimmed = value.trim();
+  const normalized = NAIVE_ISO_RE.test(trimmed) ? `${trimmed.replace(' ', 'T')}Z` : trimmed;
+  const ms = Date.parse(normalized);
   return Number.isFinite(ms) ? ms : Number.NaN;
 }
 
@@ -1924,8 +1964,8 @@ function addBounded<T>(set: Set<T>, value: T, maxSize: number): void {
 export type PolicyBatchOperation =
   | { type: 'allow'; input: PolicyInput }
   | { type: 'deny'; input: PolicyInput }
-  | { type: 'guardrail'; input: Omit<PolicyInput, 'priority'> & { priority?: number } }
-  | { type: 'system'; policy: Policy }
+  | { type: 'guardrail'; input: Omit<PolicyInput, 'priority'> & { priority?: number }; allowSystem?: boolean }
+  | { type: 'system'; policy: Policy; allowSystem?: boolean }
   | { type: 'replace'; policy: Policy; allowSystem?: boolean }
   | { type: 'remove'; id: string; allowSystem?: boolean };
 
@@ -1964,6 +2004,9 @@ export class PolicyStore {
   }
   private normalizePolicy(policy: Policy, options: { allowSystem?: boolean } = {}): Policy {
     this.validatePolicyResource(policy);
+    if (typeof policy.priority !== 'number' || !Number.isFinite(policy.priority)) {
+      throw new Error('GB_INVALID_POLICY_PRIORITY');
+    }
     const isAllowedSystem = Boolean(options.allowSystem);
     const sanitized: Policy = isAllowedSystem
       ? policy
@@ -2012,9 +2055,9 @@ export class PolicyStore {
    * Escalate policies NEVER grant access on their own and NEVER override `deny`;
    * when access is allowed, all matching `escalate` rules merge their obligations (such as `human_review`).
    */
-  guardrail(input: Omit<PolicyInput, 'priority'> & { priority?: number }): void {
+  guardrail(input: Omit<PolicyInput, 'priority'> & { priority?: number }, options: { allowSystem?: boolean } = {}): void {
     const existing = this.rules.find(rule => rule.id === input.id);
-    if (existing?.system === true && existing.effect !== 'escalate') {
+    if (existing?.system === true && !options.allowSystem) {
       throw new Error(`GB_SYSTEM_POLICY_PROTECTED:Cannot overwrite system policy '${existing.id}' via guardrail()`);
     }
     const priority = input.priority ?? 50;
@@ -2078,8 +2121,9 @@ export class PolicyStore {
         byId.set(normalized.id, normalized);
         mutations.push({ type: 'upsert', policy: normalized, policyId: normalized.id });
       } else if (op.type === 'guardrail') {
+        const allowSys = Boolean(op.allowSystem ?? options.allowSystem);
         const existing = byId.get(op.input.id);
-        if (existing?.system === true && existing.effect !== 'escalate' && !options.allowSystem) {
+        if (existing?.system === true && !allowSys) {
           throw new Error(`GB_SYSTEM_POLICY_PROTECTED:Cannot overwrite system policy '${existing.id}' via guardrail()`);
         }
         const priority = op.input.priority ?? 50;
@@ -2090,6 +2134,10 @@ export class PolicyStore {
         byId.set(normalized.id, normalized);
         mutations.push({ type: 'upsert', policy: normalized, policyId: normalized.id });
       } else if (op.type === 'system') {
+        const allowSys = Boolean(op.allowSystem ?? options.allowSystem);
+        if (!allowSys) {
+          throw new Error(`GB_SYSTEM_POLICY_PROTECTED:Cannot register system policy '${op.policy.id}' via batch() without allowSystem`);
+        }
         const normalized = this.normalizePolicy({ ...op.policy, system: true }, { allowSystem: true });
         byId.set(normalized.id, normalized);
         mutations.push({ type: 'upsert', policy: normalized, policyId: normalized.id });
@@ -2112,7 +2160,10 @@ export class PolicyStore {
     this.notify();
   }
   /** Bulk-load policies with a single sort, revision sync, and change notification. */
-  loadSnapshot(policies: readonly Policy[], options: { replaceExisting?: boolean; minRevision?: number; allowSystem?: boolean } = {}): void {
+  loadSnapshot(
+    policies: readonly Policy[],
+    options: { replaceExisting?: boolean; minRevision?: number; allowSystem?: boolean; preserveFunctionConditions?: boolean } = {},
+  ): void {
     const allowSystem = options.allowSystem ?? false;
     const existingById = new Map<string, Policy>(this.rules.map(r => [r.id, r]));
     if (options.replaceExisting && !allowSystem) {
@@ -2123,6 +2174,13 @@ export class PolicyStore {
       }
     }
     const byId = options.replaceExisting ? new Map<string, Policy>() : new Map<string, Policy>(existingById);
+    if (options.replaceExisting && options.preserveFunctionConditions) {
+      for (const existing of existingById.values()) {
+        if ((existing.conditions ?? []).some(c => typeof c === 'function')) {
+          byId.set(existing.id, existing);
+        }
+      }
+    }
     for (const pol of policies) {
       const existing = existingById.get(pol.id);
       if (existing?.system === true && !allowSystem) {
@@ -2308,8 +2366,8 @@ export class Grantbound {
   private readonly prepared = new Map<string, PreparedEntry>();
   private readonly preparedByHash = new Map<string, string>();
   private readonly consumedPreparedIds = new Set<string>();
-  private readonly consumedPreparedHashes = new Set<string>();
-  private readonly consumedApprovalJtis = new Set<string>();
+  private readonly consumedPreparedHashes = new Map<string, number>();
+  private readonly consumedApprovalJtis = new Map<string, number>();
   private readonly subscriptions = new Map<string, Set<ActiveSubscription>>();
   private readonly viewListeners = new Set<(event: ViewInvalidationEvent) => void>();
   private readonly actionTokens = new Map<string, { capability: string; subjectId: string; policyVersion: string; audience: string; expiresAt: number }>();
@@ -2321,6 +2379,7 @@ export class Grantbound {
   private readonly reversedReceipts = new Set<string>();
   private readonly pendingPersistence = new Set<Promise<unknown>>();
   private readonly persistenceErrors: Error[] = [];
+  private persistenceQueue: Promise<void> = Promise.resolve();
   private hydratedOnce = false;
 
   private trackPersistence(promise: Promise<unknown>, label: string): void {
@@ -2333,6 +2392,21 @@ export class Grantbound {
       this.pendingPersistence.delete(tracked);
     });
     this.pendingPersistence.add(tracked);
+  }
+
+  private enqueuePersistence(work: () => Promise<unknown>, label: string): Promise<void> {
+    const run = this.persistenceQueue.then(() => work());
+    const tracked = run.then(() => undefined, error => {
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.persistenceErrors.push(err);
+      if (this.persistenceErrors.length > 64) this.persistenceErrors.shift();
+      console.error(`Grantbound persistence ${label} failed`, error);
+    }).finally(() => {
+      this.pendingPersistence.delete(tracked);
+    });
+    this.persistenceQueue = tracked;
+    this.pendingPersistence.add(tracked);
+    return tracked;
   }
 
   /** Wait for all background persistence writes (saveResource, savePolicy, deletePolicy, scrubReceiptsForResource) to settle. */
@@ -2404,12 +2478,14 @@ export class Grantbound {
         this.policy.onMutation(ev => {
           if (ev.type === 'upsert' && ev.policy && persist.savePolicy) {
             if (!(ev.policy.conditions ?? []).some(c => typeof c === 'function')) {
-              this.trackPersistence(persist.savePolicy(ev.policy), 'savePolicy');
+              const policyCopy = ev.policy;
+              this.enqueuePersistence(() => persist.savePolicy!(policyCopy), 'savePolicy');
             } else {
               console.warn(`Grantbound: skipping persistence for policy '${ev.policy.id}' because it contains non-serializable function conditions; use declarative conditions for durable persistence.`);
             }
           } else if (ev.type === 'remove' && persist.deletePolicy) {
-            this.trackPersistence(persist.deletePolicy(ev.policyId), 'deletePolicy');
+            const policyId = ev.policyId;
+            this.enqueuePersistence(() => persist.deletePolicy!(policyId), 'deletePolicy');
           }
         });
       }
@@ -2424,13 +2500,30 @@ export class Grantbound {
     for (const listener of this.viewListeners) listener(event);
   }
 
+  private requiredConfirmationMode(obligations: readonly Obligation[]): ConfirmationMode {
+    if (obligations.some(o => o.type === 'human_review' || (o.type === 'require_confirmation' && o.mode === 'human_review'))) {
+      return 'human_review';
+    }
+    if (obligations.some(o => o.type === 'require_confirmation' && o.mode === 'explicit')) {
+      return 'explicit';
+    }
+    if (obligations.some(o => o.type === 'preview_changes' || (o.type === 'require_confirmation' && o.mode === 'preview'))) {
+      return 'preview';
+    }
+    return 'none';
+  }
+
+  private confirmationLevel(mode: ConfirmationMode): number {
+    switch (mode) {
+      case 'none': return 0;
+      case 'preview': return 1;
+      case 'explicit': return 2;
+      case 'human_review': return 3;
+    }
+  }
+
   private obligationsRequireConfirmation(obligations: readonly Obligation[]): boolean {
-    return obligations.some(
-      obligation =>
-        obligation.type === 'preview_changes'
-        || obligation.type === 'human_review'
-        || (obligation.type === 'require_confirmation' && obligation.mode !== 'none'),
-    );
+    return this.requiredConfirmationMode(obligations) !== 'none';
   }
 
   private fieldFilterFor(obligations: readonly Obligation[]): FieldFilter | undefined {
@@ -2455,6 +2548,13 @@ export class Grantbound {
     };
   }
 
+  private resolveLiveSubject(stored: Subject): Subject | undefined {
+    if (!this.resolveSubject) return stored;
+    const live = this.resolveSubject(stored.id);
+    if (!live || !live.authenticated) return undefined;
+    return live;
+  }
+
   private reauthorizeSubscriptions(): void {
     for (const [resourceId, subs] of [...this.subscriptions.entries()]) {
       const resource = this.resources.get(resourceId);
@@ -2463,9 +2563,12 @@ export class Grantbound {
           subs.delete(sub);
           continue;
         }
-        const evaluated = resource
+        const liveSubject = sub.request.subject.authenticated
+          ? this.resolveLiveSubject(sub.request.subject)
+          : sub.request.subject;
+        const evaluated = resource && liveSubject
           ? this.authorizeReadOrDelegatedWithGrantSync(
-              sub.request.subject,
+              liveSubject,
               resource,
               sub.request.context,
               sub.request.scope,
@@ -2474,10 +2577,11 @@ export class Grantbound {
             )
           : undefined;
         const nextDecision = evaluated?.decision;
+        const requiredMode = nextDecision ? this.requiredConfirmationMode(nextDecision.obligations) : 'none';
         if (
           !nextDecision
           || nextDecision.effect !== 'allow'
-          || (!sub.confirmed && this.obligationsRequireConfirmation(nextDecision.obligations))
+          || this.confirmationLevel(requiredMode) > this.confirmationLevel(sub.confirmedMode)
         ) {
           this.revokeSubscription(sub, subs, resourceId);
         } else {
@@ -2571,13 +2675,23 @@ export class Grantbound {
     }
   }
 
+  private recordConsumedToken(map: Map<string, number>, key: string, expiresAtMs: number): void {
+    const nowMs = this.clock().getTime();
+    if (map.size >= MAX_CONSUMED_PREPARED) {
+      for (const [existingKey, exp] of map) {
+        if (Number.isFinite(exp) && exp <= nowMs) map.delete(existingKey);
+      }
+    }
+    map.set(key, expiresAtMs);
+  }
+
   private async isConfirmationHashConsumed(hashValue: string): Promise<boolean> {
     if (this.consumedPreparedHashes.has(hashValue)) return true;
     if (this.persistence?.isConfirmationTokenConsumed) {
       try {
         const persisted = await this.persistence.isConfirmationTokenConsumed(hashValue);
         if (persisted) {
-          addBounded(this.consumedPreparedHashes, hashValue, MAX_CONSUMED_PREPARED);
+          this.recordConsumedToken(this.consumedPreparedHashes, hashValue, this.clock().getTime() + DEFAULT_PREPARED_TTL_MS);
           return true;
         }
       } catch (error) {
@@ -2590,10 +2704,11 @@ export class Grantbound {
 
   private async markConfirmationHashConsumed(hashValue: string, expiresAtMs?: number): Promise<boolean> {
     if (this.consumedPreparedHashes.has(hashValue)) return false;
-    addBounded(this.consumedPreparedHashes, hashValue, MAX_CONSUMED_PREPARED);
+    const expMs = expiresAtMs ?? (this.clock().getTime() + DEFAULT_PREPARED_TTL_MS);
+    this.recordConsumedToken(this.consumedPreparedHashes, hashValue, expMs);
     if (this.persistence?.consumeConfirmationToken) {
       try {
-        const expiresIso = new Date(expiresAtMs ?? (this.clock().getTime() + DEFAULT_PREPARED_TTL_MS)).toISOString();
+        const expiresIso = new Date(expMs).toISOString();
         const ok = await this.persistence.consumeConfirmationToken(hashValue, 'confirmation_hash', expiresIso);
         if (!ok) return false;
       } catch (error) {
@@ -2647,21 +2762,30 @@ export class Grantbound {
       const match = persistedVersion.match(/(\d+)$/);
       if (match) minRevision = Number(match[1]);
     }
-    // Reconcile deletions on subsequent hydrations or when explicitly requested
+    // Reconcile deletions on subsequent hydrations or when explicitly requested, while preserving
+    // code-registered function-condition policies that are intentionally skipped during persistence.
     const shouldReplacePolicies = options.replacePolicies ?? this.hydratedOnce;
-    this.policy.loadSnapshot(policies, { minRevision, replaceExisting: shouldReplacePolicies, allowSystem: true });
+    this.policy.loadSnapshot(policies, {
+      minRevision,
+      replaceExisting: shouldReplacePolicies,
+      allowSystem: true,
+      preserveFunctionConditions: true,
+    });
     // Always reconcile delegations so revoked grants in SQL are evicted from memory
     this.delegations.clear();
     for (const grant of delegations) {
       this.delegations.set(grant.id, cloneDelegation(grant));
     }
     if (this.persistence.consumedConfirmationTokens) {
-      const consumed = await this.persistence.consumedConfirmationTokens().catch(() => []);
+      const consumed = await this.persistence.consumedConfirmationTokens(4096, this.clock().toISOString());
+      const defaultExp = this.clock().getTime() + MAX_APPROVAL_TOKEN_TTL_MS;
       for (const row of consumed) {
+        const expMs = row.expiresAt ? parseTimestampMs(row.expiresAt) : defaultExp;
+        const effectiveExp = Number.isFinite(expMs) ? expMs : defaultExp;
         if (row.kind === 'approval_jti') {
-          addBounded(this.consumedApprovalJtis, row.tokenKey, MAX_CONSUMED_PREPARED);
+          this.recordConsumedToken(this.consumedApprovalJtis, row.tokenKey, effectiveExp);
         } else {
-          addBounded(this.consumedPreparedHashes, row.tokenKey, MAX_CONSUMED_PREPARED);
+          this.recordConsumedToken(this.consumedPreparedHashes, row.tokenKey, effectiveExp);
         }
       }
     }
@@ -2680,7 +2804,8 @@ export class Grantbound {
     this.codeRegisteredResourceIds.add(registered.id);
     if (registered.type === 'capability' && 'handler' in registered) this.capabilities.set(registered.id, registered);
     if (this.persistence?.saveResource) {
-      this.trackPersistence(this.persistence.saveResource(registered), 'saveResource');
+      const persist = this.persistence;
+      this.enqueuePersistence(() => persist.saveResource!(registered), 'saveResource');
     }
     this.emitViewInvalidation({ type: 'resource_changed', policyVersion: this.policy.version(), resourceId: registered.id, at: this.clock().toISOString() });
   }
@@ -2692,7 +2817,8 @@ export class Grantbound {
     this.codeRegisteredResourceIds.delete(resourceId);
     if (existed) {
       if (this.persistence?.deleteResource) {
-        this.trackPersistence(this.persistence.deleteResource(resourceId), 'deleteResource');
+        const persist = this.persistence;
+        this.enqueuePersistence(() => persist.deleteResource!(resourceId), 'deleteResource');
       }
       this.emitViewInvalidation({ type: 'resource_changed', policyVersion: this.policy.version(), resourceId, at: this.clock().toISOString() });
     }
@@ -2720,7 +2846,8 @@ export class Grantbound {
       return this.persistentReceiptSink.scrubForResource(resourceId, (p, label) => this.trackPersistence(p, label));
     }
     if (this.persistence) {
-      this.trackPersistence(this.persistence.scrubReceiptsForResource(resourceId), 'scrubReceiptsForResource');
+      const persist = this.persistence;
+      this.enqueuePersistence(() => persist.scrubReceiptsForResource(resourceId), 'scrubReceiptsForResource');
     }
     if ('scrubForResource' in this.receipts && typeof this.receipts.scrubForResource === 'function') {
       return this.receipts.scrubForResource(resourceId);
@@ -2773,50 +2900,102 @@ export class Grantbound {
     return `${encoded}.${sig}`;
   }
 
-  /** Verify an HMAC-signed approval token issued by issueApprovalToken(). Single-use by default (`consume: true`). */
-  verifyApprovalToken(
+  private parseAndValidateApprovalToken(
     token: string,
-    expected: { inputHash: string; subjectId: string; approverId?: string; requestId?: string; consume?: boolean },
-  ): { valid: boolean; approverId?: string; reason?: string } {
+    expected: { inputHash: string; subjectId: string; approverId?: string; requestId?: string },
+  ): { ok: true; tokenId: string; approverId: string; expiresAt: number } | { ok: false; reason: string } {
     const parts = token.split('.');
-    if (parts.length !== 2) return { valid: false, reason: 'MALFORMED_TOKEN' };
+    if (parts.length !== 2) return { ok: false, reason: 'MALFORMED_TOKEN' };
     const encoded = parts[0];
     const sig = parts[1];
-    if (!encoded || !sig) return { valid: false, reason: 'MALFORMED_TOKEN' };
+    if (!encoded || !sig) return { ok: false, reason: 'MALFORMED_TOKEN' };
     const expectedSig = createHmac('sha256', this.confirmationKey).update(encoded).digest('base64url');
-    if (!hashesMatch(sig, expectedSig)) return { valid: false, reason: 'INVALID_SIGNATURE' };
+    if (!hashesMatch(sig, expectedSig)) return { ok: false, reason: 'INVALID_SIGNATURE' };
     try {
       const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
         v?: number; jti?: string; inputHash?: string; subjectId?: string; approverId?: string; requestId?: string; policyVersion?: string; expiresAt?: number;
       };
       if (payload.v !== 1 || typeof payload.inputHash !== 'string' || typeof payload.subjectId !== 'string' || typeof payload.approverId !== 'string' || typeof payload.expiresAt !== 'number' || !Number.isFinite(payload.expiresAt)) {
-        return { valid: false, reason: 'MALFORMED_PAYLOAD' };
+        return { ok: false, reason: 'MALFORMED_PAYLOAD' };
       }
-      if (payload.expiresAt <= this.clock().getTime()) return { valid: false, reason: 'TOKEN_EXPIRED' };
-      if (payload.policyVersion !== this.policy.version()) return { valid: false, reason: 'POLICY_VERSION_MISMATCH' };
-      if (!hashesMatch(payload.inputHash, expected.inputHash)) return { valid: false, reason: 'INPUT_HASH_MISMATCH' };
-      if (payload.subjectId !== expected.subjectId) return { valid: false, reason: 'SUBJECT_MISMATCH' };
-      if (expected.approverId && payload.approverId !== expected.approverId) return { valid: false, reason: 'APPROVER_MISMATCH' };
+      if (payload.expiresAt <= this.clock().getTime()) return { ok: false, reason: 'TOKEN_EXPIRED' };
+      if (payload.policyVersion !== this.policy.version()) return { ok: false, reason: 'POLICY_VERSION_MISMATCH' };
+      if (!hashesMatch(payload.inputHash, expected.inputHash)) return { ok: false, reason: 'INPUT_HASH_MISMATCH' };
+      if (payload.subjectId !== expected.subjectId) return { ok: false, reason: 'SUBJECT_MISMATCH' };
+      if (expected.approverId && payload.approverId !== expected.approverId) return { ok: false, reason: 'APPROVER_MISMATCH' };
       if (payload.requestId !== undefined || expected.requestId !== undefined) {
-        if (payload.requestId !== expected.requestId) return { valid: false, reason: 'REQUEST_ID_MISMATCH' };
+        if (payload.requestId !== expected.requestId) return { ok: false, reason: 'REQUEST_ID_MISMATCH' };
       }
       const tokenId = typeof payload.jti === 'string' && payload.jti.length > 0 ? payload.jti : sig;
-      if (this.consumedApprovalJtis.has(tokenId)) {
-        return { valid: false, reason: 'TOKEN_ALREADY_USED' };
+      return { ok: true, tokenId, approverId: payload.approverId, expiresAt: payload.expiresAt };
+    } catch {
+      return { ok: false, reason: 'MALFORMED_PAYLOAD' };
+    }
+  }
+
+  /** Verify an HMAC-signed approval token issued by issueApprovalToken(). Single-use by default (`consume: true`). For multi-replica durable JTI checks, prefer verifyApprovalTokenAsync(). */
+  verifyApprovalToken(
+    token: string,
+    expected: { inputHash: string; subjectId: string; approverId?: string; requestId?: string; consume?: boolean },
+  ): { valid: boolean; approverId?: string; reason?: string } {
+    const parsed = this.parseAndValidateApprovalToken(token, expected);
+    if (!parsed.ok) return { valid: false, reason: parsed.reason };
+    if (this.consumedApprovalJtis.has(parsed.tokenId)) {
+      return { valid: false, reason: 'TOKEN_ALREADY_USED' };
+    }
+    if (expected.consume !== false) {
+      this.recordConsumedToken(this.consumedApprovalJtis, parsed.tokenId, parsed.expiresAt);
+      if (this.persistence?.consumeConfirmationToken) {
+        const persist = this.persistence;
+        this.enqueuePersistence(
+          () => persist.consumeConfirmationToken!(parsed.tokenId, 'approval_jti', new Date(parsed.expiresAt).toISOString()),
+          'consumeConfirmationToken',
+        );
       }
-      if (expected.consume !== false) {
-        addBounded(this.consumedApprovalJtis, tokenId, MAX_CONSUMED_PREPARED);
-        if (this.persistence?.consumeConfirmationToken) {
-          this.trackPersistence(
-            this.persistence.consumeConfirmationToken(tokenId, 'approval_jti', new Date(payload.expiresAt).toISOString()),
-            'consumeConfirmationToken',
+    }
+    return { valid: true, approverId: parsed.approverId };
+  }
+
+  /** Durable, multi-replica safe verification of an HMAC-signed approval token. Fails closed if persistence rejects or has already consumed the JTI. */
+  async verifyApprovalTokenAsync(
+    token: string,
+    expected: { inputHash: string; subjectId: string; approverId?: string; requestId?: string; consume?: boolean },
+  ): Promise<{ valid: boolean; approverId?: string; reason?: string }> {
+    const parsed = this.parseAndValidateApprovalToken(token, expected);
+    if (!parsed.ok) return { valid: false, reason: parsed.reason };
+    if (this.consumedApprovalJtis.has(parsed.tokenId)) {
+      return { valid: false, reason: 'TOKEN_ALREADY_USED' };
+    }
+    if (expected.consume !== false) {
+      this.recordConsumedToken(this.consumedApprovalJtis, parsed.tokenId, parsed.expiresAt);
+      if (this.persistence?.consumeConfirmationToken) {
+        try {
+          const ok = await this.persistence.consumeConfirmationToken(
+            parsed.tokenId,
+            'approval_jti',
+            new Date(parsed.expiresAt).toISOString(),
           );
+          if (!ok) {
+            return { valid: false, reason: 'TOKEN_ALREADY_USED' };
+          }
+        } catch (error) {
+          console.error('Grantbound persistence consumeConfirmationToken failed', error);
+          return { valid: false, reason: 'TOKEN_ALREADY_USED' };
         }
       }
-      return { valid: true, approverId: payload.approverId };
-    } catch {
-      return { valid: false, reason: 'MALFORMED_PAYLOAD' };
+    } else if (this.persistence?.isConfirmationTokenConsumed) {
+      try {
+        const consumed = await this.persistence.isConfirmationTokenConsumed(parsed.tokenId);
+        if (consumed) {
+          this.recordConsumedToken(this.consumedApprovalJtis, parsed.tokenId, parsed.expiresAt);
+          return { valid: false, reason: 'TOKEN_ALREADY_USED' };
+        }
+      } catch (error) {
+        console.error('Grantbound persistence isConfirmationTokenConsumed failed', error);
+        return { valid: false, reason: 'TOKEN_ALREADY_USED' };
+      }
     }
+    return { valid: true, approverId: parsed.approverId };
   }
 
   registerAdapter(adapter: ResourceAdapter | ExecutionAdapter): void {
@@ -3047,8 +3226,8 @@ export class Grantbound {
     const rootGrant = chain[0];
     const storedRootFrom = rootGrant?.from;
     if (!storedRootFrom || !storedRootFrom.authenticated) return undefined;
-    const rootFrom = this.resolveSubject ? (this.resolveSubject(storedRootFrom.id) ?? storedRootFrom) : storedRootFrom;
-    if (!rootFrom.authenticated) return undefined;
+    const rootFrom = this.resolveLiveSubject(storedRootFrom);
+    if (!rootFrom) return undefined;
 
     // Transitive taint propagation: union ALL ancestor grants' provenance with request context provenance
     const chainProvenance = mergeProvenance(request.context.provenance, ...chain.map(hop => hop.provenance));
@@ -3071,19 +3250,27 @@ export class Grantbound {
       collectedObligations.push(...rootDecision.obligations);
     }
 
-    // Re-check every intermediate delegator in multi-hop chains so explicit denies or escalations on any hop apply
+    // Re-check every intermediate delegator in multi-hop chains so explicit denies AND escalate guardrails on any hop apply
     for (let i = 0; i < chain.length - 1; i++) {
       const hop = chain[i];
       if (!hop) return undefined;
       const storedInter = hop.to;
-      const intermediate = this.resolveSubject ? (this.resolveSubject(storedInter.id) ?? storedInter) : storedInter;
-      if (!intermediate.authenticated) return undefined;
-      const interDecision = this.authorizeSync({ ...taintedReq, subject: intermediate });
+      const intermediate = this.resolveLiveSubject(storedInter);
+      if (!intermediate) return undefined;
+      const interReq: AuthorizationRequest = { ...taintedReq, subject: intermediate };
+      const interDecision = this.authorizeSync(interReq);
       if (interDecision.reasonCode === 'EXPLICIT_DENY' || interDecision.reasonCode === 'SENSITIVITY_CEILING_EXCEEDED') {
         return undefined;
       }
       if (interDecision.obligations.length > 0) {
         collectedObligations.push(...interDecision.obligations);
+      }
+      if (interDecision.effect !== 'allow') {
+        const interEscalate = this.escalateRulesFor(interReq);
+        for (const rule of interEscalate) {
+          matchedPolicies.push(rule.id);
+          if (rule.obligations?.length) collectedObligations.push(...rule.obligations);
+        }
       }
     }
 
@@ -3327,57 +3514,201 @@ export class Grantbound {
     return { viewId: this.nonce(), subjectId: request.subject.id, goal: request.goal, purpose: request.context.purpose, generatedAt: this.clock().toISOString(), policyVersion: this.policy.version(), resources, capabilities, globalObligations };
   }
 
-  /** Validate rate_limit and budget_cap obligations atomically across caller & delegation chain without double-charging duplicate buckets. */
-  private evaluateQuotas(
+  /** Mint a single-use actionToken for one authorized capability without re-projecting all capabilities. */
+  async issueCapabilityActionToken(request: {
+    subject: Subject;
+    capability: string;
+    scope?: Scope;
+    purpose?: string;
+    context: RequestContext;
+  }): Promise<string | undefined> {
+    this.pruneExpiredActionTokens();
+    const capability = this.capabilities.get(request.capability);
+    if (!capability) return undefined;
+    const purpose = request.purpose ?? request.context.purpose;
+    const capReq: AuthorizationRequest = {
+      subject: request.subject,
+      operation: capability.operation,
+      resource: capability,
+      scope: request.scope,
+      purpose,
+      context: request.context,
+    };
+    let d = await this.authorize(capReq);
+    if (d.effect !== 'allow' && d.reasonCode === 'NO_MATCHING_ALLOW' && request.subject.authenticated) {
+      for (const grant of this.activeDelegationsFor(request.subject.id, capability.id, capability.operation, purpose, request.scope)) {
+        const delegatedCap = this.resolveDelegatedDecisionSync(grant, capReq, d);
+        if (delegatedCap) { d = delegatedCap; break; }
+      }
+    }
+    if (d.effect !== 'allow') return undefined;
+    const actionToken = randomBytes(24).toString('base64url');
+    const audience = request.context.channel ?? 'default';
+    this.storeActionToken(actionToken, {
+      capability: capability.id,
+      subjectId: request.subject.id,
+      policyVersion: d.policyVersion,
+      audience,
+      expiresAt: this.clock().getTime() + 5 * 60_000,
+    });
+    return actionToken;
+  }
+
+  private buildQuotaChecks(
     subjectIds: string | readonly string[],
     targetId: string,
     obligations: Obligation[],
     context: RequestContext,
-  ): { ok: true; pendingRateLimits: Map<string, number[]>; pendingBudgets: Map<string, { spent: number; windowStartMs: number }> } | { ok: false; reasonCode: 'RATE_LIMIT_EXCEEDED' | 'INVALID_BUDGET_UNITS' | 'BUDGET_EXCEEDED' } {
+  ):
+    | { ok: true; checks: Array<{ kind: 'rate_limit'; key: string; maxCalls: number; windowMs: number } | { kind: 'budget_cap'; key: string; maxUnits: number; units: number; windowMs?: number }> }
+    | { ok: false; reasonCode: 'INVALID_BUDGET_UNITS' } {
     const subjects = typeof subjectIds === 'string' ? [subjectIds] : subjectIds;
-    const pendingRateLimits = new Map<string, number[]>();
-    const pendingBudgets = new Map<string, { spent: number; windowStartMs: number }>();
+    const checks: Array<{ kind: 'rate_limit'; key: string; maxCalls: number; windowMs: number } | { kind: 'budget_cap'; key: string; maxUnits: number; units: number; windowMs?: number }> = [];
     const seenRateKeys = new Set<string>();
     const seenBudgetKeys = new Set<string>();
-    const nowMs = this.clock().getTime();
     for (const obligation of obligations) {
       if (obligation.type === 'rate_limit') {
         for (const sid of subjects) {
           const key = `${sid}:${targetId}:${obligation.windowMs}:${obligation.maxCalls}`;
           if (seenRateKeys.has(key)) continue;
           seenRateKeys.add(key);
-          const current = (this.rateLimitWindows.get(key) ?? []).filter(ts => nowMs - ts < obligation.windowMs);
-          if (current.length >= obligation.maxCalls) {
-            return { ok: false, reasonCode: 'RATE_LIMIT_EXCEEDED' };
-          }
-          pendingRateLimits.set(key, [...current, nowMs]);
+          checks.push({ kind: 'rate_limit', key, maxCalls: obligation.maxCalls, windowMs: obligation.windowMs });
         }
       } else if (obligation.type === 'budget_cap') {
         const units = context.budgetUnits ?? 1;
-        if (typeof units !== 'number' || !Number.isFinite(units) || !Number.isInteger(units) || units < 1) {
+        if (typeof units !== 'number' || !Number.isFinite(units) || !Number.isSafeInteger(units) || units < 1) {
           return { ok: false, reasonCode: 'INVALID_BUDGET_UNITS' };
         }
         for (const sid of subjects) {
           const key = `${sid}:${targetId}:${obligation.windowMs ?? 'total'}:${obligation.maxUnits}`;
           if (seenBudgetKeys.has(key)) continue;
           seenBudgetKeys.add(key);
-          const existing = this.budgetSpent.get(key);
-          const expired = existing && typeof obligation.windowMs === 'number' && obligation.windowMs > 0 && (nowMs - existing.windowStartMs >= obligation.windowMs);
-          const spent = !existing || expired ? 0 : existing.spent;
-          const windowStartMs = !existing || expired ? nowMs : existing.windowStartMs;
-          if (spent + units > obligation.maxUnits) {
-            return { ok: false, reasonCode: 'BUDGET_EXCEEDED' };
-          }
-          pendingBudgets.set(key, { spent: spent + units, windowStartMs });
+          checks.push({ kind: 'budget_cap', key, maxUnits: obligation.maxUnits, units, windowMs: obligation.windowMs });
         }
+      }
+    }
+    return { ok: true, checks };
+  }
+
+  /** Validate rate_limit and budget_cap obligations atomically across caller & delegation chain without double-charging duplicate buckets or allowing LRU eviction resets. */
+  private evaluateQuotas(
+    subjectIds: string | readonly string[],
+    targetId: string,
+    obligations: Obligation[],
+    context: RequestContext,
+  ): { ok: true; pendingRateLimits: Map<string, number[]>; pendingBudgets: Map<string, { spent: number; windowStartMs: number; windowMs?: number }> } | { ok: false; reasonCode: 'RATE_LIMIT_EXCEEDED' | 'INVALID_BUDGET_UNITS' | 'BUDGET_EXCEEDED' } {
+    const built = this.buildQuotaChecks(subjectIds, targetId, obligations, context);
+    if (!built.ok) return built;
+    const pendingRateLimits = new Map<string, number[]>();
+    const pendingBudgets = new Map<string, { spent: number; windowStartMs: number; windowMs?: number }>();
+    const nowMs = this.clock().getTime();
+
+    // Prune expired rate-limit entries before checking cap
+    if (this.rateLimitWindows.size >= MAX_RATE_LIMIT_KEYS) {
+      for (const [k, timestamps] of this.rateLimitWindows) {
+        const parts = k.split(':');
+        const win = Number(parts[parts.length - 2]);
+        if (Number.isFinite(win) && win > 0) {
+          const active = timestamps.filter(ts => nowMs - ts < win);
+          if (active.length === 0) this.rateLimitWindows.delete(k);
+          else if (active.length !== timestamps.length) this.rateLimitWindows.set(k, active);
+        }
+      }
+    }
+
+    let newRateKeys = 0;
+    let newBudgetKeys = 0;
+    for (const check of built.checks) {
+      if (check.kind === 'rate_limit') {
+        const current = (this.rateLimitWindows.get(check.key) ?? []).filter(ts => nowMs - ts < check.windowMs);
+        if (current.length >= check.maxCalls) {
+          return { ok: false, reasonCode: 'RATE_LIMIT_EXCEEDED' };
+        }
+        if (!this.rateLimitWindows.has(check.key)) {
+          newRateKeys++;
+          if (this.rateLimitWindows.size + newRateKeys > MAX_RATE_LIMIT_KEYS) {
+            // Fail closed instead of evicting an active rate-limited bucket
+            return { ok: false, reasonCode: 'RATE_LIMIT_EXCEEDED' };
+          }
+        }
+        pendingRateLimits.set(check.key, [...current, nowMs]);
+      } else {
+        const existing = this.budgetSpent.get(check.key);
+        const expired = existing && typeof check.windowMs === 'number' && check.windowMs > 0 && (nowMs - existing.windowStartMs >= check.windowMs);
+        const spent = !existing || expired ? 0 : existing.spent;
+        const windowStartMs = !existing || expired ? nowMs : existing.windowStartMs;
+        if (!Number.isSafeInteger(spent + check.units) || spent + check.units > check.maxUnits) {
+          return { ok: false, reasonCode: 'BUDGET_EXCEEDED' };
+        }
+        if (!existing) {
+          newBudgetKeys++;
+          if (this.budgetSpent.size + newBudgetKeys > MAX_BUDGET_KEYS) {
+            // Prune expired windowed budgets first; never evict active/lifetime budgets to reset spend
+            for (const [bk, entry] of this.budgetSpent) {
+              const parts = bk.split(':');
+              const bWin = Number(parts[parts.length - 2]);
+              if (Number.isFinite(bWin) && bWin > 0 && nowMs - entry.windowStartMs >= bWin) {
+                this.budgetSpent.delete(bk);
+              }
+            }
+            if (this.budgetSpent.size + newBudgetKeys > MAX_BUDGET_KEYS) {
+              return { ok: false, reasonCode: 'BUDGET_EXCEEDED' };
+            }
+          }
+        }
+        pendingBudgets.set(check.key, { spent: spent + check.units, windowStartMs, windowMs: check.windowMs });
       }
     }
     return { ok: true, pendingRateLimits, pendingBudgets };
   }
 
   private commitQuotas(pendingRateLimits: Map<string, number[]>, pendingBudgets: Map<string, { spent: number; windowStartMs: number }>): void {
-    for (const [key, next] of pendingRateLimits) setBounded(this.rateLimitWindows, key, next, MAX_RATE_LIMIT_KEYS);
-    for (const [key, next] of pendingBudgets) setBounded(this.budgetSpent, key, next, MAX_BUDGET_KEYS);
+    for (const [key, next] of pendingRateLimits) this.rateLimitWindows.set(key, next);
+    for (const [key, next] of pendingBudgets) this.budgetSpent.set(key, { spent: next.spent, windowStartMs: next.windowStartMs });
+  }
+
+  private async precheckQuotasDurable(
+    subjectIds: string | readonly string[],
+    targetId: string,
+    obligations: Obligation[],
+    context: RequestContext,
+  ): Promise<{ ok: true } | { ok: false; reasonCode: 'RATE_LIMIT_EXCEEDED' | 'INVALID_BUDGET_UNITS' | 'BUDGET_EXCEEDED' }> {
+    const built = this.buildQuotaChecks(subjectIds, targetId, obligations, context);
+    if (!built.ok) return built;
+    if (built.checks.length === 0) return { ok: true };
+    if (this.persistence?.checkQuotas) {
+      try {
+        return await this.persistence.checkQuotas(built.checks, this.clock().getTime());
+      } catch (error) {
+        console.error('Grantbound persistence checkQuotas failed', error);
+        return { ok: false, reasonCode: built.checks[0]!.kind === 'budget_cap' ? 'BUDGET_EXCEEDED' : 'RATE_LIMIT_EXCEEDED' };
+      }
+    }
+    const local = this.evaluateQuotas(subjectIds, targetId, obligations, context);
+    return local.ok ? { ok: true } : { ok: false, reasonCode: local.reasonCode };
+  }
+
+  private async consumeQuotasDurable(
+    subjectIds: string | readonly string[],
+    targetId: string,
+    obligations: Obligation[],
+    context: RequestContext,
+  ): Promise<{ ok: true } | { ok: false; reasonCode: 'RATE_LIMIT_EXCEEDED' | 'INVALID_BUDGET_UNITS' | 'BUDGET_EXCEEDED' }> {
+    const built = this.buildQuotaChecks(subjectIds, targetId, obligations, context);
+    if (!built.ok) return built;
+    if (built.checks.length === 0) return { ok: true };
+    if (this.persistence?.consumeQuotas) {
+      try {
+        return await this.persistence.consumeQuotas(built.checks, this.clock().getTime());
+      } catch (error) {
+        console.error('Grantbound persistence consumeQuotas failed', error);
+        return { ok: false, reasonCode: built.checks[0]!.kind === 'budget_cap' ? 'BUDGET_EXCEEDED' : 'RATE_LIMIT_EXCEEDED' };
+      }
+    }
+    const local = this.evaluateQuotas(subjectIds, targetId, obligations, context);
+    if (!local.ok) return { ok: false, reasonCode: local.reasonCode };
+    this.commitQuotas(local.pendingRateLimits, local.pendingBudgets);
+    return { ok: true };
   }
 
   /** Prepare a read() call on a data resource so human_review / confirmation obligations bind to a single-use requestId. */
@@ -3676,7 +4007,7 @@ export class Grantbound {
         throw new Error('GB_NOT_AUTHORIZED:CONFIRMATION_REQUIRED');
       }
       // Pre-check quotas before consuming confirmation so already-over-quota calls don't burn single-use approvals
-      const preQuota = this.evaluateQuotas(quotaSubjects, resource.id, decision.obligations, evalContext);
+      const preQuota = await this.precheckQuotasDurable(quotaSubjects, resource.id, decision.obligations, evalContext);
       if (!preQuota.ok) {
         const deniedDecision: Decision = { ...decision, effect: 'deny', reasonCode: preQuota.reasonCode };
         await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], provenance: evalContext.provenance, inputHash: expectedReadConfirmHash, decision: deniedDecision }, request.subject);
@@ -3694,7 +4025,7 @@ export class Grantbound {
           this.preparedByHash.delete(expectedReadConfirmHash);
         }
         addBounded(this.consumedPreparedIds, boundPreparedReadId, MAX_CONSUMED_PREPARED);
-        await this.markConfirmationHashConsumed(expectedReadConfirmHash);
+        const hashMarked = await this.markConfirmationHashConsumed(expectedReadConfirmHash);
         if (this.persistence?.consumePreparedAction) {
           let consumed: boolean | void;
           try {
@@ -3708,6 +4039,10 @@ export class Grantbound {
             await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], provenance: evalContext.provenance, inputHash: expectedReadConfirmHash, decision: staleDecision }, request.subject);
             throw new Error('GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE');
           }
+        } else if (!hashMarked) {
+          const staleDecision: Decision = { ...decision, effect: 'deny', reasonCode: 'PREPARED_DECISION_STALE' };
+          await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], provenance: evalContext.provenance, inputHash: expectedReadConfirmHash, decision: staleDecision }, request.subject);
+          throw new Error('GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE');
         }
       } else if (request.confirmation) {
         if (await this.isConfirmationHashConsumed(request.confirmation.inputHash)) {
@@ -3724,14 +4059,13 @@ export class Grantbound {
       }
     }
 
-    // Synchronous quota check + commit AFTER all awaits so concurrent reads cannot race past limits
-    const quota = this.evaluateQuotas(quotaSubjects, resource.id, decision.obligations, evalContext);
+    // Atomic quota check + commit AFTER all confirmation awaits so concurrent reads cannot race past limits
+    const quota = await this.consumeQuotasDurable(quotaSubjects, resource.id, decision.obligations, evalContext);
     if (!quota.ok) {
       const deniedDecision: Decision = { ...decision, effect: 'deny', reasonCode: quota.reasonCode };
       await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], provenance: evalContext.provenance, inputHash: expectedReadConfirmHash, decision: deniedDecision }, request.subject);
       throw new Error(`GB_NOT_AUTHORIZED:${quota.reasonCode}`);
     }
-    this.commitQuotas(quota.pendingRateLimits, quota.pendingBudgets);
 
     const raw = await resource.read({ subject: request.subject, query: snappedQuery, fields: snappedFields, scope: snappedScope, context: evalContext });
     const redactFields = decision.obligations.filter(o => o.type === 'redact').flatMap(o => o.fields);
@@ -4187,7 +4521,7 @@ export class Grantbound {
 
       // Pre-check quotas across the full delegation chain before consuming confirmation so already-exceeded calls don't burn approvals
       const quotaSubjects = this.quotaSubjectsFor(request.subject.id, usedGrant);
-      const preQuota = this.evaluateQuotas(quotaSubjects, capability.id, decision.obligations, evalContext);
+      const preQuota = await this.precheckQuotasDurable(quotaSubjects, capability.id, decision.obligations, evalContext);
       if (!preQuota.ok) {
         return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance: provenanceOpt(), capability: capability.id, operation, resourceRefs: refs, inputHash: expectedConfirmHash, decision: { ...decision, effect: 'deny', reasonCode: preQuota.reasonCode } }, request.subject), provenanceTags: receiptProvenance };
       }
@@ -4202,7 +4536,7 @@ export class Grantbound {
           this.preparedByHash.delete(expectedConfirmHash);
         }
         addBounded(this.consumedPreparedIds, boundPreparedRequestId, MAX_CONSUMED_PREPARED);
-        await this.markConfirmationHashConsumed(expectedConfirmHash);
+        const hashMarked = await this.markConfirmationHashConsumed(expectedConfirmHash);
         if (this.persistence?.consumePreparedAction) {
           try {
             const consumed = await this.persistence.consumePreparedAction(boundPreparedRequestId);
@@ -4213,6 +4547,8 @@ export class Grantbound {
             console.error('Grantbound persistence consumePreparedAction failed', error);
             return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance: provenanceOpt(), capability: capability.id, operation, resourceRefs: refs, inputHash: expectedConfirmHash, decision: this.denial(snappedRequest, 'PREPARED_DECISION_STALE') }, request.subject), provenanceTags: receiptProvenance };
           }
+        } else if (!hashMarked) {
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance: provenanceOpt(), capability: capability.id, operation, resourceRefs: refs, inputHash: expectedConfirmHash, decision: this.denial(snappedRequest, 'PREPARED_DECISION_STALE') }, request.subject), provenanceTags: receiptProvenance };
         }
       } else if (needsConfirm && request.confirmation) {
         // Also make unprepared confirmations (via confirmationHash() or confirm()) single-use & persisted
@@ -4225,15 +4561,14 @@ export class Grantbound {
         }
       }
 
-      // Synchronously re-evaluate AND commit quotas AFTER all awaits (zero async yield between check and commit)
-      const finalQuota = this.evaluateQuotas(quotaSubjects, capability.id, decision.obligations, evalContext);
+      // Atomic quota check + commit AFTER all confirmation awaits
+      const finalQuota = await this.consumeQuotasDurable(quotaSubjects, capability.id, decision.obligations, evalContext);
       if (!finalQuota.ok) {
         return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance: provenanceOpt(), capability: capability.id, operation, resourceRefs: refs, inputHash: expectedConfirmHash, decision: { ...decision, effect: 'deny', reasonCode: finalQuota.reasonCode } }, request.subject), provenanceTags: receiptProvenance };
       }
 
       // Finalize single-use actionToken consumption after all checks succeed
       consumeActionToken();
-      this.commitQuotas(finalQuota.pendingRateLimits, finalQuota.pendingBudgets);
 
       const delegationChain = usedGrant ? this.delegationChainFor(usedGrant) : undefined;
       const approvedBy = request.confirmation?.confirmedBy;
@@ -4298,7 +4633,17 @@ export class Grantbound {
       await this.recordDenied({ status: 'denied', actor, provenance: evalContext.provenance, capability: request.capability, operation: 'delegate', resourceRefs: [{ id: request.capability }], decision: { requestId: this.nonce(), effect: 'deny', reasonCode: 'NO_ACCOUNT', matchedPolicies: [], obligations: [], policyVersion: this.policy.version() } }, request.from);
       throw new Error('GB_NOT_AUTHORIZED:NO_ACCOUNT');
     }
+    let snappedScope: Scope | undefined;
+    try {
+      snappedScope = request.scope !== undefined ? snapshotPlainData(request.scope) as Scope : undefined;
+    } catch {
+      throw new Error('GB_INVALID_INPUT:CIRCULAR_INPUT');
+    }
     if (!Number.isFinite(request.expiresInMs) || request.expiresInMs <= 0) throw new Error('GB_INVALID_INPUT:INVALID_EXPIRES_IN_MS');
+    const expiresAtMs = this.clock().getTime() + request.expiresInMs;
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs > 8.64e15) throw new Error('GB_INVALID_INPUT:INVALID_EXPIRES_IN_MS');
+    const expiresAt = new Date(expiresAtMs);
+    if (!Number.isFinite(expiresAt.getTime())) throw new Error('GB_INVALID_INPUT:INVALID_EXPIRES_IN_MS');
     if (!Array.isArray(request.operations) || request.operations.length === 0 || !request.operations.every(isKnownOperation)) {
       throw new Error('GB_INVALID_INPUT:INVALID_OPERATIONS');
     }
@@ -4312,7 +4657,6 @@ export class Grantbound {
     const resource = this.resources.get(request.capability);
     if (!resource && !request.capability.includes('*')) throw new Error('GB_RESOURCE_NOT_FOUND');
     const targetRef: ResourceRef = resource ?? { id: request.capability };
-    const expiresAt = new Date(this.clock().getTime() + request.expiresInMs);
     let inheritedObligations: Obligation[] | undefined = request.obligations ? structuredClone(request.obligations) : undefined;
     const appendObligations = (obs: Obligation[]) => {
       if (!obs.length) return;
@@ -4326,6 +4670,19 @@ export class Grantbound {
       const dec: Decision = decisionOverride ?? { requestId: request.requestId ?? this.nonce(), effect: 'deny', reasonCode, matchedPolicies: [], obligations: [], policyVersion: this.policy.version() };
       await this.recordDenied({ status: 'denied', actor, provenance: evalContext.provenance, capability: request.capability, operation: 'delegate', resourceRefs: [{ id: request.capability }], decision: dec }, request.from);
       throw new Error(`GB_NOT_AUTHORIZED:${reasonCode}`);
+    };
+
+    const allowCoversWildcard = (dec: Decision, pattern: string): boolean => {
+      if (!pattern.includes('*')) return true;
+      const rulesById = new Map(this.policy.list().map(r => [r.id, r]));
+      return dec.matchedPolicies.some(pid => {
+        const rule = rulesById.get(pid);
+        if (!rule || rule.effect !== 'allow') return false;
+        const rulePatterns = Array.isArray(rule.resource.ids) && rule.resource.ids.length > 0
+          ? rule.resource.ids
+          : [rule.resource.id];
+        return rulePatterns.some(rp => isPatternSubsetOf(rp, pattern));
+      });
     };
 
     let grantProvenance = mergeProvenance(evalContext.provenance);
@@ -4359,15 +4716,15 @@ export class Grantbound {
       if (validParent.purpose && request.purpose !== validParent.purpose) {
         await denyAndThrow('ATTENUATION_VIOLATION');
       }
-      if (validParent.scope && !matchesScope(validParent.scope, request.scope)) {
+      if (validParent.scope && !matchesScope(validParent.scope, snappedScope)) {
         await denyAndThrow('ATTENUATION_VIOLATION');
       }
       // Check explicit denies and escalate guardrails on sub-delegator for operation: 'delegate'
-      const subDelAuth = await this.authorize({ subject: request.from, operation: 'delegate', resource: targetRef, purpose: request.purpose, scope: request.scope, context: evalContext });
+      const subDelAuth = await this.authorize({ subject: request.from, operation: 'delegate', resource: targetRef, purpose: request.purpose, scope: snappedScope, context: evalContext });
       if (subDelAuth.reasonCode === 'EXPLICIT_DENY' || subDelAuth.reasonCode === 'SENSITIVITY_CEILING_EXCEEDED') {
         await denyAndThrow(subDelAuth.reasonCode, subDelAuth);
       }
-      const subEscalate = this.escalateRulesFor({ subject: request.from, operation: 'delegate', resource: targetRef, purpose: request.purpose, scope: request.scope, context: evalContext });
+      const subEscalate = this.escalateRulesFor({ subject: request.from, operation: 'delegate', resource: targetRef, purpose: request.purpose, scope: snappedScope, context: evalContext });
       if (validParent.obligations?.length) {
         inheritedObligations = [...structuredClone(validParent.obligations), ...(inheritedObligations ?? [])];
       }
@@ -4386,18 +4743,21 @@ export class Grantbound {
         obligations: inheritedObligations ?? [],
       };
     } else {
-      const d = await this.authorize({ subject: request.from, operation: 'delegate', resource: targetRef, purpose: request.purpose, scope: request.scope, context: evalContext });
+      const d = await this.authorize({ subject: request.from, operation: 'delegate', resource: targetRef, purpose: request.purpose, scope: snappedScope, context: evalContext });
       if (d.effect !== 'allow') {
         await denyAndThrow(d.reasonCode, d);
+      }
+      if (!allowCoversWildcard(d, request.capability)) {
+        await denyAndThrow('ATTENUATION_VIOLATION', { ...d, effect: 'deny', reasonCode: 'ATTENUATION_VIOLATION' });
       }
       appendObligations(d.obligations);
       delegateObligations = [...d.obligations];
       decisionForReceipt = d;
       if (this.strictDelegation || request.enforceAttenuation) {
         for (const op of request.operations) {
-          const check = await this.authorize({ subject: request.from, operation: op, resource: targetRef, purpose: request.purpose, scope: request.scope, context: evalContext });
-          if (check.effect !== 'allow') {
-            await denyAndThrow(`ATTENUATION_VIOLATION:${op}`, { ...check, reasonCode: `ATTENUATION_VIOLATION:${op}` });
+          const check = await this.authorize({ subject: request.from, operation: op, resource: targetRef, purpose: request.purpose, scope: snappedScope, context: evalContext });
+          if (check.effect !== 'allow' || !allowCoversWildcard(check, request.capability)) {
+            await denyAndThrow(`ATTENUATION_VIOLATION:${op}`, { ...check, effect: 'deny', reasonCode: `ATTENUATION_VIOLATION:${op}` });
           }
           appendObligations(check.obligations);
         }
@@ -4412,7 +4772,7 @@ export class Grantbound {
         to: request.to.id,
         capability: request.capability,
         operations: [...new Set(request.operations)].sort(codePointCompare),
-        ...(request.scope !== undefined ? { scope: request.scope } : {}),
+        ...(snappedScope !== undefined ? { scope: snappedScope } : {}),
         ...(request.purpose !== undefined ? { purpose: request.purpose } : {}),
         ...(request.parentGrantId !== undefined ? { parentGrantId: request.parentGrantId } : {}),
         maxDepth: requestedMaxDepth,
@@ -4423,7 +4783,7 @@ export class Grantbound {
         input: delegateInput,
         policyVersion: decisionForReceipt.policyVersion,
         subjectId: request.from.id,
-        ...(request.scope !== undefined ? { scope: request.scope } : {}),
+        ...(snappedScope !== undefined ? { scope: snappedScope } : {}),
         ...(request.purpose !== undefined ? { purpose: request.purpose } : {}),
         ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
       }, this.confirmationKey);
@@ -4449,7 +4809,7 @@ export class Grantbound {
         capability: request.capability,
         operation: 'delegate',
         input: delegateInput,
-        scope: request.scope,
+        scope: snappedScope,
         purpose: request.purpose,
         confirmation: request.confirmation,
         context: evalContext,
@@ -4461,7 +4821,7 @@ export class Grantbound {
       if (request.confirmation && await this.isConfirmationHashConsumed(request.confirmation.inputHash)) {
         await denyAndThrow('PREPARED_DECISION_STALE', { ...decisionForReceipt, effect: 'deny', reasonCode: 'PREPARED_DECISION_STALE' });
       }
-      const preQuota = this.evaluateQuotas(delegateQuotaSubjects, request.capability, delegateObligations, evalContext);
+      const preQuota = await this.precheckQuotasDurable(delegateQuotaSubjects, request.capability, delegateObligations, evalContext);
       if (!preQuota.ok) {
         await denyAndThrow(preQuota.reasonCode, { ...decisionForReceipt, effect: 'deny', reasonCode: preQuota.reasonCode });
       }
@@ -4473,12 +4833,16 @@ export class Grantbound {
       }
     }
 
-    // Synchronous quota check + commit AFTER awaits
-    const quota = this.evaluateQuotas(delegateQuotaSubjects, request.capability, delegateObligations, evalContext);
+    // Re-check parent grant wasn't concurrently revoked during confirmation awaits
+    if (parentGrant && !this.isDelegationChainValid(parentGrant)) {
+      await denyAndThrow('INVALID_PARENT_GRANT');
+    }
+
+    // Atomic quota check + commit AFTER awaits
+    const quota = await this.consumeQuotasDurable(delegateQuotaSubjects, request.capability, delegateObligations, evalContext);
     if (!quota.ok) {
       return await denyAndThrow(quota.reasonCode, { ...decisionForReceipt, effect: 'deny', reasonCode: quota.reasonCode });
     }
-    this.commitQuotas(quota.pendingRateLimits, quota.pendingBudgets);
 
     this.pruneExpiredDelegations();
     const grant: DelegationGrant = cloneDelegation({
@@ -4487,7 +4851,7 @@ export class Grantbound {
       to: request.to,
       capability: request.capability,
       operations: [...new Set(request.operations)],
-      scope: request.scope,
+      scope: snappedScope,
       purpose: request.purpose,
       expiresAt: expiresAt.toISOString(),
       parentGrantId: request.parentGrantId,
@@ -4543,16 +4907,16 @@ export class Grantbound {
     }
     if (!this.persistence) return Promise.resolve();
     const persistence = this.persistence;
-    const work = (async () => {
-      for (const { id } of revokedEntries) {
-        await persistence.revokeGrant(id);
-      }
-    })();
+    // Call persistence.revokeGrant(grantId) once so SQL recursive CTE revokes all descendants with a single revision bump
+    const work = persistence.revokeGrant(grantId);
     this.trackPersistence(work, 'revokeGrant');
     return work;
   }
 
   async reverse(receiptId: string, request: Omit<ExecutionRequest, 'capability' | 'input'> & { capability?: string }): Promise<Receipt> {
+    if (!request.subject.authenticated) {
+      return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: request.capability ?? 'unknown', operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: request.capability ?? 'unknown', input: { receiptId } }, 'NO_ACCOUNT') }, request.subject);
+    }
     let original: Receipt | undefined;
     if (this.persistence?.receiptById) {
       original = await this.persistence.receiptById(receiptId);
@@ -4564,7 +4928,7 @@ export class Grantbound {
         original = undefined;
       }
     }
-    if (!original && this.persistence) {
+    if (!original && this.persistence && !this.persistence.receiptById) {
       const persisted = await this.persistence.receipts();
       original = persisted.find(receipt => receipt.id === receiptId);
     }
@@ -4577,10 +4941,8 @@ export class Grantbound {
     if (this.reversedReceipts.has(receiptId) || Boolean(original.reversedAt)) {
       return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: original.reversibleBy, operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: original.reversibleBy, input: { receiptId } }, 'RECEIPT_ALREADY_REVERSED') }, request.subject);
     }
-    if (!request.subject.authenticated) {
-      return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: original.reversibleBy, operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: original.reversibleBy, input: { receiptId } }, 'NO_ACCOUNT') }, request.subject);
-    }
     const isOriginalActor = original.actor.id === request.subject.id;
+    let originalSummary = original.resultSummary;
     if (!isOriginalActor) {
       const canInspectOriginal = await this.authorize({
         subject: request.subject,
@@ -4590,8 +4952,12 @@ export class Grantbound {
         purpose: request.purpose ?? request.context.purpose,
         context: request.context,
       });
-      if (canInspectOriginal.effect !== 'allow') {
+      if (canInspectOriginal.effect !== 'allow' || this.obligationsRequireConfirmation(canInspectOriginal.obligations)) {
         return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: original.reversibleBy, operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: original.reversibleBy, input: { receiptId } }, 'NOT_AUTHORIZED_TO_REVERSE') }, request.subject);
+      }
+      const inspectRedact = canInspectOriginal.obligations.filter(o => o.type === 'redact').flatMap(o => o.fields);
+      if (inspectRedact.length > 0 && originalSummary !== undefined) {
+        originalSummary = redactValue(originalSummary, inspectRedact);
       }
     }
     // Synchronously claim in-process lock, then atomically claim DB row BEFORE dispatching reversal capability
@@ -4601,25 +4967,33 @@ export class Grantbound {
     addBounded(this.reversedReceipts, receiptId, MAX_CONSUMED_PREPARED);
     const reversedAt = this.clock().toISOString();
     let claimedInPersistence = false;
-    if (this.persistence?.markReceiptReversed) {
-      const claimed = await this.persistence.markReceiptReversed(receiptId, reversedAt);
-      if (claimed === false) {
-        this.reversedReceipts.delete(receiptId);
-        return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: original.reversibleBy, operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: original.reversibleBy, input: { receiptId } }, 'RECEIPT_ALREADY_REVERSED') }, request.subject);
+    try {
+      if (this.persistence?.markReceiptReversed) {
+        const claimed = await this.persistence.markReceiptReversed(receiptId, reversedAt);
+        if (claimed === false) {
+          this.reversedReceipts.delete(receiptId);
+          return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: original.reversibleBy, operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: original.reversibleBy, input: { receiptId } }, 'RECEIPT_ALREADY_REVERSED') }, request.subject);
+        }
+        claimedInPersistence = claimed === true;
       }
-      claimedInPersistence = true;
-    }
-    const result = await this.execute({ ...request, capability: original.reversibleBy, input: { receiptId, original: original.resultSummary }, context: { ...request.context, purpose: request.purpose ?? 'reverse' } });
-    if (result.status !== 'succeeded') {
+      const result = await this.execute({ ...request, capability: original.reversibleBy, input: { receiptId, original: originalSummary }, context: { ...request.context, purpose: request.purpose ?? 'reverse' } });
+      if (result.status !== 'succeeded') {
+        this.reversedReceipts.delete(receiptId);
+        if (claimedInPersistence && this.persistence?.unmarkReceiptReversed) {
+          await this.persistence.unmarkReceiptReversed(receiptId, reversedAt).catch(() => {});
+        }
+      } else {
+        original.reversedAt = reversedAt;
+        this.receipts.markReversed?.(receiptId, reversedAt);
+      }
+      return result;
+    } catch (error) {
       this.reversedReceipts.delete(receiptId);
       if (claimedInPersistence && this.persistence?.unmarkReceiptReversed) {
-        await this.persistence.unmarkReceiptReversed(receiptId).catch(() => {});
+        await this.persistence.unmarkReceiptReversed(receiptId, reversedAt).catch(() => {});
       }
-    } else {
-      original.reversedAt = reversedAt;
-      this.receipts.markReversed?.(receiptId, reversedAt);
+      throw error;
     }
-    return result;
   }
 
   confirm(
@@ -4667,12 +5041,20 @@ export class Grantbound {
     context: RequestContext;
   }): Promise<Subscription> {
     const resource = this.resources.get(request.resource); if (!resource) throw new Error('GB_RESOURCE_NOT_FOUND');
+    let snappedScope: Scope | undefined;
+    let snappedEvents: string[];
+    try {
+      snappedScope = request.scope !== undefined ? snapshotPlainData(request.scope) as Scope : undefined;
+      snappedEvents = snapshotPlainData([...request.events]) as string[];
+    } catch {
+      throw new Error('GB_INVALID_INPUT:CIRCULAR_INPUT');
+    }
     const purpose = request.purpose ?? request.context.purpose;
     const evaluated = this.authorizeReadOrDelegatedWithGrantSync(
       request.subject,
       resource,
       request.context,
-      request.scope,
+      snappedScope,
       purpose,
       request.delegation,
     );
@@ -4685,12 +5067,13 @@ export class Grantbound {
     }
 
     const quotaSubjects = this.quotaSubjectsFor(request.subject.id, usedGrant);
-    const requiresSubConfirm = this.obligationsRequireConfirmation(decision.obligations);
-    let confirmed = false;
+    const requiredSubMode = this.requiredConfirmationMode(decision.obligations);
+    const requiresSubConfirm = requiredSubMode !== 'none';
+    let confirmedMode: ConfirmationMode = 'none';
     if (requiresSubConfirm) {
       const subInput = {
-        events: [...request.events].sort(codePointCompare),
-        ...(request.scope !== undefined ? { scope: request.scope } : {}),
+        events: [...snappedEvents].sort(codePointCompare),
+        ...(snappedScope !== undefined ? { scope: snappedScope } : {}),
       };
       const expectedSubHash = canonicalConfirmationHash({
         capability: resource.id,
@@ -4698,7 +5081,7 @@ export class Grantbound {
         input: subInput,
         policyVersion: decision.policyVersion,
         subjectId: request.subject.id,
-        ...(request.scope !== undefined ? { scope: request.scope } : {}),
+        ...(snappedScope !== undefined ? { scope: snappedScope } : {}),
         ...(purpose !== undefined ? { purpose } : {}),
         ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
       }, this.confirmationKey);
@@ -4710,7 +5093,7 @@ export class Grantbound {
         outputSchema: resource.schema,
         sideEffects: [],
         risk: 'medium',
-        confirmation: decision.obligations.some(o => o.type === 'human_review' || (o.type === 'require_confirmation' && o.mode === 'human_review')) ? 'human_review' : 'explicit',
+        confirmation: requiredSubMode === 'human_review' ? 'human_review' : 'explicit',
         idempotency: 'none',
         reversibility: 'reversible',
         handler: async () => undefined,
@@ -4721,7 +5104,7 @@ export class Grantbound {
         capability: resource.id,
         operation: 'read',
         input: subInput,
-        scope: request.scope,
+        scope: snappedScope,
         purpose,
         confirmation: request.confirmation,
         context: evalContext,
@@ -4734,7 +5117,7 @@ export class Grantbound {
         await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], inputHash: expectedSubHash, decision: { ...decision, effect: 'deny', reasonCode: 'PREPARED_DECISION_STALE' } }, request.subject);
         throw new Error('GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE');
       }
-      const preQuota = this.evaluateQuotas(quotaSubjects, resource.id, decision.obligations, evalContext);
+      const preQuota = await this.precheckQuotasDurable(quotaSubjects, resource.id, decision.obligations, evalContext);
       if (!preQuota.ok) {
         await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], inputHash: expectedSubHash, decision: { ...decision, effect: 'deny', reasonCode: preQuota.reasonCode } }, request.subject);
         throw new Error(`GB_NOT_AUTHORIZED:${preQuota.reasonCode}`);
@@ -4746,15 +5129,14 @@ export class Grantbound {
           throw new Error('GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE');
         }
       }
-      confirmed = true;
+      confirmedMode = requiredSubMode;
     }
 
-    const quota = this.evaluateQuotas(quotaSubjects, resource.id, decision.obligations, evalContext);
+    const quota = await this.consumeQuotasDurable(quotaSubjects, resource.id, decision.obligations, evalContext);
     if (!quota.ok) {
       await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], decision: { ...decision, effect: 'deny', reasonCode: quota.reasonCode } }, request.subject);
       throw new Error(`GB_NOT_AUTHORIZED:${quota.reasonCode}`);
     }
-    this.commitQuotas(quota.pendingRateLimits, quota.pendingBudgets);
 
     const resourceProvenance = mergeProvenance(
       evalContext.provenance,
@@ -4772,23 +5154,23 @@ export class Grantbound {
       operation: 'read',
       resourceRefs: [{ id: resource.id }],
       decision,
-      resultSummary: { subscribed: true, events: [...request.events] },
+      resultSummary: { subscribed: true, events: [...snappedEvents] },
     });
 
     const subs = this.subscriptions.get(request.resource) ?? new Set<ActiveSubscription>();
     this.subscriptions.set(request.resource, subs);
     const active: ActiveSubscription = {
       request: {
-        subject: request.subject,
+        subject: cloneSubject(request.subject),
         resource: request.resource,
-        events: [...request.events],
-        scope: request.scope,
+        events: [...snappedEvents],
+        scope: snappedScope,
         purpose,
         delegation: usedGrant ? cloneDelegation(usedGrant) : undefined,
-        context: evalContext,
+        context: { ...evalContext },
       },
       decision,
-      confirmed,
+      confirmedMode,
       eventCallbacks: new Set(),
       accessRemovedCallbacks: new Set(),
       closed: false,
@@ -4824,9 +5206,12 @@ export class Grantbound {
         subs.delete(sub);
         continue;
       }
-      const evaluated = resource
+      const liveSubject = sub.request.subject.authenticated
+        ? this.resolveLiveSubject(sub.request.subject)
+        : sub.request.subject;
+      const evaluated = resource && liveSubject
         ? this.authorizeReadOrDelegatedWithGrantSync(
-            sub.request.subject,
+            liveSubject,
             resource,
             sub.request.context,
             sub.request.scope,
@@ -4835,10 +5220,11 @@ export class Grantbound {
           )
         : undefined;
       const nextDecision = evaluated?.decision;
+      const requiredMode = nextDecision ? this.requiredConfirmationMode(nextDecision.obligations) : 'none';
       if (
         !nextDecision
         || nextDecision.effect !== 'allow'
-        || (!sub.confirmed && this.obligationsRequireConfirmation(nextDecision.obligations))
+        || this.confirmationLevel(requiredMode) > this.confirmationLevel(sub.confirmedMode)
       ) {
         this.revokeSubscription(sub, subs, event.resource.id);
         continue;
@@ -4887,19 +5273,37 @@ export class Grantbound {
       proposedInput: snappedArgs,
       context: params.context,
     };
-    let decision: Decision;
+    let decision = await this.authorize(authReq);
+    let usedGrant: DelegationGrant | undefined;
+    let evalContext: RequestContext = params.context;
+    if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW' && params.subject.authenticated) {
+      for (const grant of this.activeDelegationsFor(params.subject.id, params.targetResourceId, 'read', params.context.purpose, params.scope)) {
+        const delegated = this.resolveDelegatedDecisionSync(grant, authReq, decision);
+        if (delegated) {
+          usedGrant = grant;
+          decision = delegated;
+          const mergedProv = mergeProvenance(evalContext.provenance, this.delegationChainProvenance(grant));
+          if (mergedProv.length > 0) evalContext = { ...evalContext, provenance: mergedProv };
+          break;
+        }
+      }
+    }
+
     if (params.requirePolicy) {
-      const sim = await this.simulate(authReq);
-      decision = sim.decision;
       if (decision.effect !== 'allow') {
-        await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: params.context.onBehalfOf, provenance: params.context.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], decision }, params.subject);
+        await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], decision }, params.subject);
         return { ok: false, errorMessage: `GB_NOT_AUTHORIZED:${decision.reasonCode}` };
       }
     } else if (!params.subject.authenticated) {
       const denied: Decision = { requestId: params.requestId ?? this.nonce(), effect: 'deny', reasonCode: 'NO_ACCOUNT', matchedPolicies: [], obligations: [], policyVersion: this.policy.version() };
-      await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: params.context.onBehalfOf, provenance: params.context.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], decision: denied }, params.subject);
+      await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], decision: denied }, params.subject);
       return { ok: false, errorMessage: 'GB_NOT_AUTHORIZED:NO_ACCOUNT' };
-    } else {
+    } else if (decision.effect !== 'allow') {
+      // Even when requirePolicy is false, explicit denies, sensitivity ceilings, and invalid resource IDs MUST still deny.
+      if (decision.reasonCode !== 'NO_MATCHING_ALLOW') {
+        await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], decision }, params.subject);
+        return { ok: false, errorMessage: `GB_NOT_AUTHORIZED:${decision.reasonCode}` };
+      }
       const escalateRules = this.escalateRulesFor(authReq);
       decision = {
         requestId: params.requestId ?? this.nonce(),
@@ -4911,6 +5315,7 @@ export class Grantbound {
       };
     }
 
+    const quotaSubjects = this.quotaSubjectsFor(params.subject.id, usedGrant);
     if (this.obligationsRequireConfirmation(decision.obligations)) {
       const expectedHash = canonicalConfirmationHash({
         capability: params.targetResourceId,
@@ -4919,7 +5324,7 @@ export class Grantbound {
         policyVersion: decision.policyVersion,
         subjectId: params.subject.id,
         ...(params.scope !== undefined ? { scope: params.scope } : {}),
-        ...(params.context.purpose !== undefined ? { purpose: params.context.purpose } : {}),
+        ...(evalContext.purpose !== undefined ? { purpose: evalContext.purpose } : {}),
         ...(params.requestId !== undefined ? { requestId: params.requestId } : {}),
       }, this.confirmationKey);
       const syntheticCap: Capability = {
@@ -4945,38 +5350,37 @@ export class Grantbound {
         operation: 'read',
         input: snappedArgs,
         scope: params.scope,
-        purpose: params.context.purpose,
+        purpose: evalContext.purpose,
         confirmation: params.confirmation,
-        context: params.context,
+        context: evalContext,
       };
       if (!(await this.verifyConfirmation(params.confirmation, expectedHash, syntheticReq, syntheticCap, decision))) {
-        await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: params.context.onBehalfOf, provenance: params.context.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], inputHash: expectedHash, decision: { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' } }, params.subject);
+        await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], inputHash: expectedHash, decision: { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' } }, params.subject);
         return { ok: false, errorMessage: 'GB_NOT_AUTHORIZED:CONFIRMATION_REQUIRED' };
       }
       if (params.confirmation && await this.isConfirmationHashConsumed(params.confirmation.inputHash)) {
-        await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: params.context.onBehalfOf, provenance: params.context.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], inputHash: expectedHash, decision: { ...decision, effect: 'deny', reasonCode: 'PREPARED_DECISION_STALE' } }, params.subject);
+        await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], inputHash: expectedHash, decision: { ...decision, effect: 'deny', reasonCode: 'PREPARED_DECISION_STALE' } }, params.subject);
         return { ok: false, errorMessage: 'GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE' };
       }
-      const preQuota = this.evaluateQuotas(params.subject.id, params.targetResourceId, decision.obligations, params.context);
+      const preQuota = await this.precheckQuotasDurable(quotaSubjects, params.targetResourceId, decision.obligations, evalContext);
       if (!preQuota.ok) {
-        await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: params.context.onBehalfOf, provenance: params.context.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], inputHash: expectedHash, decision: { ...decision, effect: 'deny', reasonCode: preQuota.reasonCode } }, params.subject);
+        await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], inputHash: expectedHash, decision: { ...decision, effect: 'deny', reasonCode: preQuota.reasonCode } }, params.subject);
         return { ok: false, errorMessage: `GB_NOT_AUTHORIZED:${preQuota.reasonCode}` };
       }
       if (params.confirmation) {
         const ok = await this.markConfirmationHashConsumed(params.confirmation.inputHash);
         if (!ok) {
-          await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: params.context.onBehalfOf, provenance: params.context.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], inputHash: expectedHash, decision: { ...decision, effect: 'deny', reasonCode: 'PREPARED_DECISION_STALE' } }, params.subject);
+          await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], inputHash: expectedHash, decision: { ...decision, effect: 'deny', reasonCode: 'PREPARED_DECISION_STALE' } }, params.subject);
           return { ok: false, errorMessage: 'GB_NOT_AUTHORIZED:PREPARED_DECISION_STALE' };
         }
       }
     }
 
-    const quota = this.evaluateQuotas(params.subject.id, params.targetResourceId, decision.obligations, params.context);
+    const quota = await this.consumeQuotasDurable(quotaSubjects, params.targetResourceId, decision.obligations, evalContext);
     if (!quota.ok) {
-      await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: params.context.onBehalfOf, provenance: params.context.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], decision: { ...decision, effect: 'deny', reasonCode: quota.reasonCode } }, params.subject);
+      await this.recordDenied({ status: 'denied', actor: receiptActor(params.subject), onBehalfOf: evalContext.onBehalfOf, provenance: evalContext.provenance, capability: params.targetResourceId, operation: 'read', resourceRefs: [{ id: params.targetResourceId }], decision: { ...decision, effect: 'deny', reasonCode: quota.reasonCode } }, params.subject);
       return { ok: false, errorMessage: `GB_NOT_AUTHORIZED:${quota.reasonCode}` };
     }
-    this.commitQuotas(quota.pendingRateLimits, quota.pendingBudgets);
 
     const rawPromptResult = await params.prompt.get(snappedArgs, params.subject);
     const redactFields = decision.obligations.filter(o => o.type === 'redact').flatMap(o => o.fields);
@@ -4985,14 +5389,15 @@ export class Grantbound {
       : rawPromptResult;
     const promptRes = this.resources.get(params.targetResourceId);
     const receiptProv = mergeProvenance(
-      params.context.provenance,
+      evalContext.provenance,
       promptRes?.provenanceTags,
       promptRes?.sensitivity === 'restricted' ? ['restricted_data'] : undefined,
     );
     await this.record({
       status: 'succeeded',
       actor: receiptActor(params.subject),
-      onBehalfOf: params.context.onBehalfOf,
+      onBehalfOf: evalContext.onBehalfOf,
+      delegationChain: usedGrant ? this.delegationChainFor(usedGrant) : undefined,
       approvedBy: params.confirmation?.confirmedBy,
       provenance: receiptProv.length ? receiptProv : undefined,
       capability: params.targetResourceId,
@@ -5152,7 +5557,7 @@ const BUILTIN_SECRET_REGEXES: readonly RegExp[] = [
   /-----BEGIN (?:[A-Z ]* )?PRIVATE KEY-----/,
   /\bxox[baprs]-[a-zA-Z0-9-]{10,}\b/,
   /\bAIza[0-9A-Za-z_-]{30,}\b/,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/i,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}(?![A-Za-z0-9._~+/=-])/i,
 ];
 
 export const conditions = {
@@ -5301,6 +5706,8 @@ export function createMCPServer(options: CreateMCPServerOptions) {
   const { grantbound } = options;
   const ANONYMOUS_MCP_SUBJECT: Subject = { id: 'anonymous', type: 'service', authenticated: false, attributes: {} };
   const activeSubscriptions = new Map<string, { subjectId: string; resourceId: string; subscription: Subscription }>();
+  let pendingSubscriptionsTotal = 0;
+  const pendingSubscriptionsBySubject = new Map<string, number>();
   const promptResourceId = (promptName: string): string | undefined => {
     if (grantbound.getResource(`prompt:${promptName}`)) return `prompt:${promptName}`;
     if (grantbound.getResource(promptName)) return promptName;
@@ -5491,14 +5898,13 @@ export function createMCPServer(options: CreateMCPServerOptions) {
           const visible: Array<{ name: string; description?: string; arguments?: MCPPrompt['arguments'] }> = [];
           for (const prompt of options.prompts ?? []) {
             const resId = promptResourceId(prompt.name);
-            if (resId) {
-              const d = await grantbound.authorize({ subject: subjectValue, operation: 'discover', resource: { id: resId }, scope, purpose: context.purpose, context });
+            const targetId = resId ?? `prompt:${prompt.name}`;
+            const d = await grantbound.authorize({ subject: subjectValue, operation: 'discover', resource: { id: targetId }, scope, purpose: context.purpose, context });
+            if (resId || options.requireExplicitPromptPolicy) {
               if (d.effect !== 'allow') continue;
-            } else if (options.requireExplicitPromptPolicy) {
-              const d = await grantbound.authorize({ subject: subjectValue, operation: 'discover', resource: { id: `prompt:${prompt.name}` }, scope, purpose: context.purpose, context });
-              if (d.effect !== 'allow') continue;
-            } else if (!subjectValue.authenticated) {
-              continue;
+            } else {
+              if (!subjectValue.authenticated) continue;
+              if (d.effect !== 'allow' && d.reasonCode !== 'NO_MATCHING_ALLOW') continue;
             }
             visible.push({ name: prompt.name, description: prompt.description, arguments: prompt.arguments });
           }
@@ -5533,42 +5939,51 @@ export function createMCPServer(options: CreateMCPServerOptions) {
           return { jsonrpc: '2.0', id: request.id, result: outcome.result };
         }
         if (request.method === 'resources/subscribe') {
-          let subjectSubs = 0;
+          let subjectSubs = pendingSubscriptionsBySubject.get(subjectValue.id) ?? 0;
           for (const entry of activeSubscriptions.values()) {
             if (entry.subjectId === subjectValue.id) subjectSubs++;
           }
-          if (activeSubscriptions.size >= MAX_MCP_SUBSCRIPTIONS || subjectSubs >= MAX_MCP_SUBSCRIPTIONS_PER_SUBJECT) {
+          if (activeSubscriptions.size + pendingSubscriptionsTotal >= MAX_MCP_SUBSCRIPTIONS || subjectSubs >= MAX_MCP_SUBSCRIPTIONS_PER_SUBJECT) {
             return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'GB_SUBSCRIPTION_LIMIT_REACHED' } };
           }
-          const uri = String(params.uri ?? '');
-          const resourceId = uri.replace(/^grantbound:\/\//, '');
-          const wireConfirmation = sanitizeMcpConfirmation(params.confirmation);
-          const confirmation = options.resolveConfirmation
-            ? await options.resolveConfirmation(request, subjectValue, wireConfirmation)
-            : wireConfirmation;
-          const requestId = typeof params.requestId === 'string' && params.requestId ? params.requestId : undefined;
-          const events = Array.isArray(params.events) ? params.events.filter((e): e is string => typeof e === 'string') : ['updated'];
-          const subscription = await grantbound.subscribe({
-            subject: subjectValue,
-            resource: resourceId,
-            events,
-            scope,
-            purpose: context.purpose,
-            delegation: params.delegation as DelegationGrant | undefined,
-            confirmation,
-            requestId,
-            context,
-          });
-          const subscriptionId = grantbound._nextNonce();
-          activeSubscriptions.set(subscriptionId, { subjectId: subjectValue.id, resourceId, subscription });
-          subscription.on('event', event => {
-            options.onResourceEvent?.({ subscriptionId, subjectId: subjectValue.id, uri: `grantbound://${resourceId}`, event });
-          });
-          subscription.on('access_removed', event => {
-            activeSubscriptions.delete(subscriptionId);
-            options.onResourceEvent?.({ subscriptionId, subjectId: subjectValue.id, uri: `grantbound://${resourceId}`, event });
-          });
-          return { jsonrpc: '2.0', id: request.id, result: { subscribed: true, subscriptionId, close: typeof subscription.close === 'function' } };
+          pendingSubscriptionsTotal++;
+          pendingSubscriptionsBySubject.set(subjectValue.id, (pendingSubscriptionsBySubject.get(subjectValue.id) ?? 0) + 1);
+          try {
+            const uri = String(params.uri ?? '');
+            const resourceId = uri.replace(/^grantbound:\/\//, '');
+            const wireConfirmation = sanitizeMcpConfirmation(params.confirmation);
+            const confirmation = options.resolveConfirmation
+              ? await options.resolveConfirmation(request, subjectValue, wireConfirmation)
+              : wireConfirmation;
+            const requestId = typeof params.requestId === 'string' && params.requestId ? params.requestId : undefined;
+            const events = Array.isArray(params.events) ? params.events.filter((e): e is string => typeof e === 'string') : ['updated'];
+            const subscription = await grantbound.subscribe({
+              subject: subjectValue,
+              resource: resourceId,
+              events,
+              scope,
+              purpose: context.purpose,
+              delegation: params.delegation as DelegationGrant | undefined,
+              confirmation,
+              requestId,
+              context,
+            });
+            const subscriptionId = grantbound._nextNonce();
+            activeSubscriptions.set(subscriptionId, { subjectId: subjectValue.id, resourceId, subscription });
+            subscription.on('event', event => {
+              options.onResourceEvent?.({ subscriptionId, subjectId: subjectValue.id, uri: `grantbound://${resourceId}`, event });
+            });
+            subscription.on('access_removed', event => {
+              activeSubscriptions.delete(subscriptionId);
+              options.onResourceEvent?.({ subscriptionId, subjectId: subjectValue.id, uri: `grantbound://${resourceId}`, event });
+            });
+            return { jsonrpc: '2.0', id: request.id, result: { subscribed: true, subscriptionId, close: typeof subscription.close === 'function' } };
+          } finally {
+            pendingSubscriptionsTotal--;
+            const nextPending = (pendingSubscriptionsBySubject.get(subjectValue.id) ?? 1) - 1;
+            if (nextPending <= 0) pendingSubscriptionsBySubject.delete(subjectValue.id);
+            else pendingSubscriptionsBySubject.set(subjectValue.id, nextPending);
+          }
         }
         if (request.method === 'resources/unsubscribe') {
           const subscriptionId = typeof params.subscriptionId === 'string' ? params.subscriptionId : undefined;

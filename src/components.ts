@@ -22,12 +22,19 @@ export class CapabilityRegistry implements ResourceRegistry {
   constructor(private readonly grantbound?: Grantbound) {}
 
   register(resource: Resource | Capability): void {
+    if (this.grantbound) {
+      this.grantbound.register(resource);
+      return;
+    }
     this.resources.set(resource.id, resource);
-    this.grantbound?.register(resource);
+  }
+  unregister(id: string): boolean {
+    if (this.grantbound) return this.grantbound.unregister(id);
+    return this.resources.delete(id);
   }
   get(id: string, version?: string): Resource | undefined {
     const resource = this.grantbound ? this.grantbound.getResource(id) : this.resources.get(id);
-    return !resource || (version && resource.version !== version) ? undefined : resource;
+    return !resource || (version !== undefined && resource.version !== version) ? undefined : resource;
   }
   list(): Resource[] {
     if (this.grantbound) return this.grantbound.listResources();
@@ -35,11 +42,10 @@ export class CapabilityRegistry implements ResourceRegistry {
   }
   getVersion(id: string): string | undefined { return this.get(id)?.version; }
   ref(id: string): ResourceRef { const resource = this.get(id); return { id, version: resource?.version }; }
-  /** Returns resources discoverable by the given subject when bound to Grantbound; fails closed when a subject is provided without a policy engine. */
+  /** Returns resources discoverable by the given subject when bound to Grantbound; always fails closed without a policy engine or subject. */
   listDiscoverable(request?: { subject?: Subject; context?: Record<string, unknown>; scope?: Scope }): Resource[] {
+    if (!this.grantbound || !request?.subject) return [];
     const all = this.list();
-    if (!request?.subject) return this.grantbound ? [] : all;
-    if (!this.grantbound) return [];
     return all.filter(resource => this.grantbound!.isDiscoverableSync(resource, request.subject!, request.context ?? {}, request.scope));
   }
   validate(id: string, input: unknown): string[] {
@@ -69,7 +75,13 @@ export class PolicyEngine {
   authorize(request: AuthorizationRequest, evaluator: (request: AuthorizationRequest) => Promise<Decision> | Decision): Promise<Decision> | Decision { return evaluator(request); }
   policyVersion(): string { return this.store.version(); }
   matching(request: AuthorizationRequest): Policy[] { return this.store.matching(request); }
-  explain(request: AuthorizationRequest, evaluator: (request: AuthorizationRequest) => Promise<Decision> | Decision): Promise<{ decision: Decision; matchedPolicies: Policy[] }> | { decision: Decision; matchedPolicies: Policy[] } { const decision = evaluator(request); return decision instanceof Promise ? decision.then(value => ({ decision: value, matchedPolicies: this.matching(request) })) : { decision, matchedPolicies: this.matching(request) }; }
+  explain(request: AuthorizationRequest, evaluator: (request: AuthorizationRequest) => Promise<Decision> | Decision): Promise<{ decision: Decision; matchedPolicies: Policy[] }> | { decision: Decision; matchedPolicies: Policy[] } {
+    const matchedPolicies = this.matching(request);
+    const decision = evaluator(request);
+    return decision instanceof Promise
+      ? decision.then(value => ({ decision: value, matchedPolicies }))
+      : { decision, matchedPolicies };
+  }
   invalidate(_cacheKey?: string): void { /* PolicyStore is uncached; this is the invalidation boundary for external caches. */ }
 }
 
@@ -92,7 +104,7 @@ export class Executor {
   executeWithResult(request: ExecutionRequest) { return this.grantbound.executeWithResult(request); }
   reverse(receiptId: string, request: Omit<ExecutionRequest, 'capability' | 'input'> & { capability?: string }) { return this.grantbound.reverse(receiptId, request); }
   async executePrepared(prepared: Awaited<ReturnType<Grantbound['prepare']>>, confirmation?: Confirmation) {
-    return this.grantbound.execute({ ...prepared.request, confirmation });
+    return this.grantbound.execute({ ...prepared.request, confirmation: confirmation ?? prepared.request.confirmation });
   }
 }
 

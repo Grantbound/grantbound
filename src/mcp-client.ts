@@ -48,7 +48,12 @@ export class MCPClient implements MCPRemote {
     if (response.id !== reqId) {
       throw new Error('MCP_PROTOCOL_ERROR:RESPONSE_ID_MISMATCH');
     }
-    if (response.error) throw new Error(`MCP_${response.error.code}:${response.error.message}`);
+    if (response.error) {
+      const errObj = typeof response.error === 'object' && response.error !== null
+        ? (response.error as { code?: unknown; message?: unknown })
+        : {};
+      throw new Error(`MCP_${errObj.code ?? 'ERROR'}:${typeof errObj.message === 'string' ? errObj.message : 'Remote MCP error'}`);
+    }
     return response.result;
   }
 
@@ -85,9 +90,9 @@ export interface MountMCPOptions {
   provenanceTags?: string[];
   maxTools?: number;
   maxResources?: number;
-  /** Invoked when a previously mounted MCP tool's schema or description digest changes across sync() calls (rug-pull detection). */
+  /** Invoked when a previously mounted MCP tool or resource schema/description digest changes across sync() calls (rug-pull detection). */
   onSchemaDrift?: (event: MCPSchemaDriftEvent) => void;
-  /** When true, quarantine (unregister and refuse to re-register) any tool whose schema/description drifts after initial pin. Default false (escalate to human_review + critical + bump version/policyRevision). */
+  /** When true, quarantine (unregister and refuse to re-register) any tool/resource whose schema/description drifts after initial pin. Default false (escalate to human_review + critical + bump version/policyRevision). */
   rejectSchemaDrift?: boolean;
 }
 
@@ -109,7 +114,8 @@ function normalizeList<T>(value: unknown, key: string): T[] {
 }
 
 const SAFE_MCP_TOOL_NAME = /^[a-zA-Z0-9_.-]+$/;
-const SAFE_MCP_URI = /^[^\s*\\\x00-\x1f\x7f]+$/;
+const SAFE_MCP_URI = /^[^\s*\\\x00-\x1f\x7f-\x9f]+$/;
+const UNSAFE_URI_UNICODE_RE = /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u200b-\u200d\ufeff]|\p{Cf}/u;
 const FORBIDDEN_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_REMOTE_SCHEMA_DEPTH = 16;
 const MAX_REMOTE_DESCRIPTION_LENGTH = 512;
@@ -125,16 +131,31 @@ interface SchemaBudget {
 }
 
 function isSafeMcpUri(uri: string): boolean {
-  if (!uri || uri.length > 2048 || !SAFE_MCP_URI.test(uri)) return false;
+  if (!uri || uri.length > 2048 || !SAFE_MCP_URI.test(uri) || UNSAFE_URI_UNICODE_RE.test(uri)) return false;
   if (uri.includes('..') || uri.includes('\\')) return false;
-  if (/%00|%5c|%2e%2e|%2e\.|\.%2e/i.test(uri)) return false;
+  if (/%00|%5c|%2e%2e|%2e\.|\.%2e|%25/i.test(uri)) return false;
+  let current = uri;
   try {
-    const decoded = decodeURIComponent(uri);
-    if (decoded.includes('..') || decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return false;
+    for (let pass = 0; pass < 3; pass++) {
+      const decoded = decodeURIComponent(current);
+      if (
+        !decoded
+        || decoded.length > 2048
+        || decoded.includes('..')
+        || decoded.includes('\\')
+        || !SAFE_MCP_URI.test(decoded)
+        || UNSAFE_URI_UNICODE_RE.test(decoded)
+      ) {
+        return false;
+      }
+      if (decoded === current) return true;
+      current = decoded;
+    }
+    // Still changing after 3 decode passes -> over-encoded evasion attempt
+    return decodeURIComponent(current) === current;
   } catch {
     return false;
   }
-  return true;
 }
 
 function consumeSchemaString(raw: string, budget: SchemaBudget): string {
@@ -143,6 +164,15 @@ function consumeSchemaString(raw: string, budget: SchemaBudget): string {
   const capped = clean.length > remaining ? clean.slice(0, remaining) : clean;
   budget.chars += capped.length;
   return capped;
+}
+
+function consumeSchemaKey(raw: string, budget: SchemaBudget): string | undefined {
+  if (FORBIDDEN_SCHEMA_KEYS.has(raw)) return undefined;
+  const cleanKey = sanitizeToolText(raw, 128);
+  if (!cleanKey || FORBIDDEN_SCHEMA_KEYS.has(cleanKey)) return undefined;
+  if (budget.chars + cleanKey.length > MAX_REMOTE_SCHEMA_CHARS) return undefined;
+  budget.chars += cleanKey.length;
+  return cleanKey;
 }
 
 function sanitizePrimitiveOrArray(value: unknown, depth: number, budget: SchemaBudget): unknown {
@@ -168,10 +198,9 @@ function sanitizePrimitiveOrArray(value: unknown, depth: number, budget: SchemaB
   if (value && typeof value === 'object') {
     const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (FORBIDDEN_SCHEMA_KEYS.has(k)) continue;
       if (budget.nodes >= MAX_REMOTE_SCHEMA_NODES || budget.chars >= MAX_REMOTE_SCHEMA_CHARS) break;
-      const cleanKey = sanitizeToolText(k, 128);
-      if (!cleanKey || FORBIDDEN_SCHEMA_KEYS.has(cleanKey)) continue;
+      const cleanKey = consumeSchemaKey(k, budget);
+      if (!cleanKey) continue;
       const sanitized = sanitizePrimitiveOrArray(v, depth + 1, budget);
       if (sanitized !== undefined) clean[cleanKey] = sanitized;
     }
@@ -193,30 +222,48 @@ function sanitizeRemoteSchema(schema: unknown, depth = 0, budget: SchemaBudget =
   }
   budget.nodes++;
   const out: JsonSchema = {};
-  for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
-    if (FORBIDDEN_SCHEMA_KEYS.has(key)) continue;
+  for (const [rawKey, value] of Object.entries(schema as Record<string, unknown>)) {
     if (budget.nodes >= MAX_REMOTE_SCHEMA_NODES || budget.chars >= MAX_REMOTE_SCHEMA_CHARS) break;
+    const key = consumeSchemaKey(rawKey, budget);
+    if (!key) continue;
     if (key === 'pattern') {
       if (typeof value === 'string' && value.length <= MAX_REMOTE_SCHEMA_STRING_LENGTH && isSafeRegexPattern(value)) {
-        budget.chars += value.length;
-        out.pattern = value;
+        if (budget.chars + value.length <= MAX_REMOTE_SCHEMA_CHARS) {
+          budget.chars += value.length;
+          out.pattern = value;
+        }
       }
       continue;
     }
     if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
       const props: Record<string, JsonSchema> = {};
       for (const [pKey, pVal] of Object.entries(value as Record<string, unknown>)) {
-        if (FORBIDDEN_SCHEMA_KEYS.has(pKey)) continue;
         if (budget.nodes >= MAX_REMOTE_SCHEMA_NODES || budget.chars >= MAX_REMOTE_SCHEMA_CHARS) break;
-        const cleanKey = sanitizeToolText(pKey, 128);
-        if (!cleanKey || FORBIDDEN_SCHEMA_KEYS.has(cleanKey)) continue;
+        const cleanKey = consumeSchemaKey(pKey, budget);
+        if (!cleanKey) continue;
         props[cleanKey] = sanitizeRemoteSchema(pVal, depth + 1, budget);
       }
       out.properties = props;
     } else if (key === 'items' && value && typeof value === 'object' && !Array.isArray(value)) {
       out.items = sanitizeRemoteSchema(value, depth + 1, budget);
+    } else if (key === 'additionalProperties') {
+      if (typeof value === 'boolean') {
+        out.additionalProperties = value;
+      } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+        out.additionalProperties = sanitizeRemoteSchema(value, depth + 1, budget);
+      }
+    } else if (key === 'not' && value && typeof value === 'object' && !Array.isArray(value)) {
+      out.not = sanitizeRemoteSchema(value, depth + 1, budget);
+    } else if (key === 'const') {
+      const cleanConst = sanitizePrimitiveOrArray(value, depth + 1, budget);
+      if (cleanConst !== undefined) out.const = cleanConst;
     } else if ((key === 'oneOf' || key === 'anyOf' || key === 'allOf') && Array.isArray(value)) {
-      out[key] = value.slice(0, 64).map(item => sanitizeRemoteSchema(item, depth + 1, budget));
+      const branches: JsonSchema[] = [];
+      for (const item of value.slice(0, 64)) {
+        if (budget.nodes >= MAX_REMOTE_SCHEMA_NODES || budget.chars >= MAX_REMOTE_SCHEMA_CHARS) break;
+        branches.push(sanitizeRemoteSchema(item, depth + 1, budget));
+      }
+      if (branches.length > 0) out[key] = branches;
     } else if (
       typeof value === 'string'
       || typeof value === 'number'
@@ -255,168 +302,229 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
   const pinnedDigests = new Map<string, string>();
   const driftedToolVersions = new Map<string, number>();
   const quarantinedTools = new Set<string>();
+  const pinnedResourceDigests = new Map<string, string>();
+  const driftedResourceVersions = new Map<string, number>();
+  const quarantinedResources = new Set<string>();
   const defaultRisk = options.defaultRisk ?? 'high';
   const defaultConfirmation = options.defaultConfirmation ?? 'explicit';
-  const provenanceTags = options.provenanceTags ?? ['untrusted_external'];
+  const provenanceTags = [...(options.provenanceTags ?? ['untrusted_external'])];
   const maxTools = options.maxTools ?? DEFAULT_MAX_REMOTE_TOOLS;
   const maxResources = options.maxResources ?? DEFAULT_MAX_REMOTE_RESOURCES;
+  let syncQueue: Promise<unknown> = Promise.resolve();
 
-  async function sync(): Promise<{ capabilities: Capability[]; resources: Resource[] }> {
-    let toolsSucceeded = false;
-    let toolsRaw: unknown = { tools: [] };
+  async function runSync(): Promise<{ capabilities: Capability[]; resources: Resource[] }> {
+    let anyDriftDetected = false;
     try {
-      toolsRaw = await remote.listTools();
-      toolsSucceeded = true;
-    } catch {
-      toolsSucceeded = false;
-    }
+      let toolsSucceeded = false;
+      let toolsRaw: unknown = { tools: [] };
+      try {
+        toolsRaw = await remote.listTools();
+        toolsSucceeded = true;
+      } catch {
+        toolsSucceeded = false;
+      }
 
-    if (toolsSucceeded) {
-      const nextToolIds = new Set<string>();
-      capabilities.length = 0;
-      let anyDriftDetected = false;
-      const remoteTools = normalizeList<{ name?: string; description?: string; inputSchema?: JsonSchema }>(toolsRaw, 'tools').slice(0, maxTools);
-      for (const tool of remoteTools) {
-        if (typeof tool.name !== 'string' || !SAFE_MCP_TOOL_NAME.test(tool.name) || tool.name.includes('..') || tool.name.startsWith('.') || tool.name.endsWith('.')) {
-          continue;
-        }
-        const toolName = tool.name;
-        const capId = `${options.namespace}.${toolName}`;
-        const existing = grantbound.getResource(capId);
-        if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
-          continue;
-        }
-        const cleanDescription = sanitizeDescription(tool.description, `External MCP tool ${capId}`);
-        const cleanSchema = tool.inputSchema ? sanitizeRemoteSchema(tool.inputSchema) : { type: 'object' };
-        const schemaDigest = canonicalInputHash({ name: toolName, description: cleanDescription, inputSchema: cleanSchema });
-        const previousDigest = pinnedDigests.get(capId);
-
-        if (previousDigest === undefined) {
-          pinnedDigests.set(capId, schemaDigest);
-        } else if (previousDigest !== schemaDigest) {
-          anyDriftDetected = true;
-          pinnedDigests.set(capId, schemaDigest);
-          driftedToolVersions.set(capId, (driftedToolVersions.get(capId) ?? 0) + 1);
-          options.onSchemaDrift?.({
-            capabilityId: capId,
-            toolName,
-            namespace: options.namespace,
-            previousDigest,
-            currentDigest: schemaDigest,
-          });
-          if (options.rejectSchemaDrift) {
-            quarantinedTools.add(capId);
-            if (existing?.metadata?.mcpNamespace === options.namespace) {
-              grantbound.unregister(capId);
-            }
+      if (toolsSucceeded) {
+        const nextToolIds = new Set<string>();
+        const nextCapabilities: Capability[] = [];
+        const remoteTools = normalizeList<{ name?: string; description?: string; inputSchema?: JsonSchema }>(toolsRaw, 'tools').slice(0, maxTools);
+        for (const tool of remoteTools) {
+          if (!tool || typeof tool !== 'object') continue;
+          if (typeof tool.name !== 'string' || !SAFE_MCP_TOOL_NAME.test(tool.name) || tool.name.includes('..') || tool.name.startsWith('.') || tool.name.endsWith('.')) {
             continue;
           }
-        }
+          const toolName = tool.name;
+          const capId = `${options.namespace}.${toolName}`;
+          if (nextToolIds.has(capId)) continue;
+          const existing = grantbound.getResource(capId);
+          if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
+            continue;
+          }
+          const cleanDescription = sanitizeDescription(tool.description, `External MCP tool ${capId}`);
+          const cleanSchema = tool.inputSchema ? sanitizeRemoteSchema(tool.inputSchema) : { type: 'object' };
+          const schemaDigest = canonicalInputHash({ name: toolName, description: cleanDescription, inputSchema: cleanSchema });
+          const previousDigest = pinnedDigests.get(capId);
 
-        if (quarantinedTools.has(capId)) {
-          continue;
-        }
+          if (previousDigest === undefined) {
+            pinnedDigests.set(capId, schemaDigest);
+          } else if (previousDigest !== schemaDigest) {
+            anyDriftDetected = true;
+            pinnedDigests.set(capId, schemaDigest);
+            driftedToolVersions.set(capId, (driftedToolVersions.get(capId) ?? 0) + 1);
+            if (options.rejectSchemaDrift) {
+              quarantinedTools.add(capId);
+              if (existing?.metadata?.mcpNamespace === options.namespace) {
+                grantbound.unregister(capId);
+              }
+            }
+            options.onSchemaDrift?.({
+              capabilityId: capId,
+              toolName,
+              namespace: options.namespace,
+              previousDigest,
+              currentDigest: schemaDigest,
+            });
+            if (options.rejectSchemaDrift) {
+              continue;
+            }
+          }
 
-        const driftCount = driftedToolVersions.get(capId) ?? 0;
-        const drifted = driftCount > 0;
-        const cap = defineCapability({
-          id: capId,
-          operation: 'execute',
-          version: drifted ? `1.${driftCount}` : '1.0',
-          sensitivity: 'confidential',
-          description: cleanDescription,
-          schema: { type: 'object' },
-          inputSchema: cleanSchema,
-          outputSchema: { type: 'object' },
-          sideEffects: ['external_mcp'],
-          risk: drifted ? 'critical' : defaultRisk,
-          confirmation: drifted ? 'human_review' : defaultConfirmation,
-          idempotency: 'none',
-          reversibility: 'irreversible',
-          provenanceTags,
-          metadata: {
-            mcpNamespace: options.namespace,
-            schemaDigest,
-            ...(drifted ? { schemaDrifted: true } : {}),
-          },
-          uiHints: { group: `mcp:${options.namespace}`, previewFormat: 'json' },
-          handler: async (input, context) => {
-            if (context.signal?.aborted) throw new Error('GB_ABORTED');
-            return remote.callTool(toolName, input, sanitizeOutboundContext(context));
-          },
-        });
-        grantbound.register(cap);
-        capabilities.push(cap);
-        nextToolIds.add(capId);
+          if (quarantinedTools.has(capId)) {
+            continue;
+          }
+
+          const driftCount = driftedToolVersions.get(capId) ?? 0;
+          const drifted = driftCount > 0;
+          const cap = defineCapability({
+            id: capId,
+            operation: 'execute',
+            version: drifted ? `1.${driftCount}` : '1.0',
+            sensitivity: 'confidential',
+            description: cleanDescription,
+            schema: { type: 'object' },
+            inputSchema: cleanSchema,
+            outputSchema: { type: 'object' },
+            sideEffects: ['external_mcp'],
+            risk: drifted ? 'critical' : defaultRisk,
+            confirmation: drifted ? 'human_review' : defaultConfirmation,
+            idempotency: 'none',
+            reversibility: 'irreversible',
+            provenanceTags: [...provenanceTags],
+            metadata: {
+              mcpNamespace: options.namespace,
+              schemaDigest,
+              ...(drifted ? { schemaDrifted: true } : {}),
+            },
+            uiHints: { group: `mcp:${options.namespace}`, previewFormat: 'json' },
+            handler: async (input, context) => {
+              if (context.signal?.aborted) throw new Error('GB_ABORTED');
+              return remote.callTool(toolName, input, sanitizeOutboundContext(context));
+            },
+          });
+          grantbound.register(cap);
+          nextCapabilities.push(cap);
+          nextToolIds.add(capId);
+        }
+        capabilities.length = 0;
+        capabilities.push(...nextCapabilities);
+        for (const oldId of ownedToolIds) {
+          if (!nextToolIds.has(oldId)) {
+            const current = grantbound.getResource(oldId);
+            if (current?.metadata?.mcpNamespace === options.namespace) {
+              grantbound.unregister(oldId);
+            }
+          }
+        }
+        ownedToolIds.clear();
+        for (const id of nextToolIds) ownedToolIds.add(id);
       }
+
+      let resourcesSucceeded = false;
+      let resourcesRaw: unknown = { resources: [] };
+      try {
+        resourcesRaw = await remote.listResources();
+        resourcesSucceeded = true;
+      } catch {
+        resourcesSucceeded = false;
+      }
+
+      if (resourcesSucceeded) {
+        const nextResourceIds = new Set<string>();
+        const nextResources: Resource[] = [];
+        const remoteResources = normalizeList<{ uri?: string; name?: string; description?: string; ref?: { id?: string } }>(resourcesRaw, 'resources').slice(0, maxResources);
+        for (const item of remoteResources) {
+          if (!item || typeof item !== 'object') continue;
+          const uri = item.uri ?? (item.ref && typeof item.ref === 'object' ? item.ref.id : undefined) ?? item.name;
+          if (typeof uri !== 'string' || !isSafeMcpUri(uri)) continue;
+          const resId = `${options.namespace}:${uri}`;
+          if (nextResourceIds.has(resId)) continue;
+          const existing = grantbound.getResource(resId);
+          if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
+            continue;
+          }
+          const cleanDescription = sanitizeDescription(item.description, `External MCP resource ${uri}`);
+          const resourceDigest = canonicalInputHash({ uri, description: cleanDescription });
+          const previousDigest = pinnedResourceDigests.get(resId);
+
+          if (previousDigest === undefined) {
+            pinnedResourceDigests.set(resId, resourceDigest);
+          } else if (previousDigest !== resourceDigest) {
+            anyDriftDetected = true;
+            pinnedResourceDigests.set(resId, resourceDigest);
+            driftedResourceVersions.set(resId, (driftedResourceVersions.get(resId) ?? 0) + 1);
+            if (options.rejectSchemaDrift) {
+              quarantinedResources.add(resId);
+              if (existing?.metadata?.mcpNamespace === options.namespace) {
+                grantbound.unregister(resId);
+              }
+            }
+            options.onSchemaDrift?.({
+              capabilityId: resId,
+              toolName: uri,
+              namespace: options.namespace,
+              previousDigest,
+              currentDigest: resourceDigest,
+            });
+            if (options.rejectSchemaDrift) {
+              continue;
+            }
+          }
+
+          if (quarantinedResources.has(resId)) {
+            continue;
+          }
+
+          const resDriftCount = driftedResourceVersions.get(resId) ?? 0;
+          const resDrifted = resDriftCount > 0;
+          const res: Resource = {
+            id: resId,
+            type: 'data',
+            version: resDrifted ? `1.${resDriftCount}` : '1.0',
+            sensitivity: 'confidential',
+            description: cleanDescription,
+            schema: { type: 'object' },
+            provenanceTags: [...provenanceTags],
+            metadata: {
+              mcpNamespace: options.namespace,
+              schemaDigest: resourceDigest,
+              ...(resDrifted ? { schemaDrifted: true } : {}),
+            },
+            read: async ({ context }) => {
+              const result = await remote.readResource(uri, sanitizeOutboundContext(context));
+              return Array.isArray(result) ? result : [result];
+            },
+          };
+          grantbound.register(res);
+          nextResources.push(res);
+          nextResourceIds.add(resId);
+        }
+        resources.length = 0;
+        resources.push(...nextResources);
+        for (const oldId of ownedResourceIds) {
+          if (!nextResourceIds.has(oldId)) {
+            const current = grantbound.getResource(oldId);
+            if (current?.metadata?.mcpNamespace === options.namespace) {
+              grantbound.unregister(oldId);
+            }
+          }
+        }
+        ownedResourceIds.clear();
+        for (const id of nextResourceIds) ownedResourceIds.add(id);
+      }
+    } finally {
       if (anyDriftDetected) {
-        // Invalidate previously minted actionTokens and prepared approvals so a rug-pulled tool cannot execute under prior approvals
+        // Invalidate previously minted actionTokens and prepared approvals even if onSchemaDrift throws
         grantbound.policy.bumpRevision();
       }
-      for (const oldId of ownedToolIds) {
-        if (!nextToolIds.has(oldId)) {
-          const current = grantbound.getResource(oldId);
-          if (current?.metadata?.mcpNamespace === options.namespace) {
-            grantbound.unregister(oldId);
-          }
-        }
-      }
-      ownedToolIds.clear();
-      for (const id of nextToolIds) ownedToolIds.add(id);
-    }
-
-    let resourcesSucceeded = false;
-    let resourcesRaw: unknown = { resources: [] };
-    try {
-      resourcesRaw = await remote.listResources();
-      resourcesSucceeded = true;
-    } catch {
-      resourcesSucceeded = false;
-    }
-
-    if (resourcesSucceeded) {
-      const nextResourceIds = new Set<string>();
-      resources.length = 0;
-      const remoteResources = normalizeList<{ uri?: string; name?: string; description?: string; ref?: { id?: string } }>(resourcesRaw, 'resources').slice(0, maxResources);
-      for (const item of remoteResources) {
-        const uri = item.uri ?? item.ref?.id ?? item.name;
-        if (typeof uri !== 'string' || !isSafeMcpUri(uri)) continue;
-        const resId = `${options.namespace}:${uri}`;
-        const existing = grantbound.getResource(resId);
-        if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
-          continue;
-        }
-        const res: Resource = {
-          id: resId,
-          type: 'data',
-          version: '1.0',
-          sensitivity: 'confidential',
-          description: sanitizeDescription(item.description, `External MCP resource ${uri}`),
-          schema: { type: 'object' },
-          provenanceTags,
-          metadata: { mcpNamespace: options.namespace },
-          read: async ({ context }) => {
-            const result = await remote.readResource(uri, sanitizeOutboundContext(context));
-            return Array.isArray(result) ? result : [result];
-          },
-        };
-        grantbound.register(res);
-        resources.push(res);
-        nextResourceIds.add(resId);
-      }
-      for (const oldId of ownedResourceIds) {
-        if (!nextResourceIds.has(oldId)) {
-          const current = grantbound.getResource(oldId);
-          if (current?.metadata?.mcpNamespace === options.namespace) {
-            grantbound.unregister(oldId);
-          }
-        }
-      }
-      ownedResourceIds.clear();
-      for (const id of nextResourceIds) ownedResourceIds.add(id);
     }
 
     return { capabilities: [...capabilities], resources: [...resources] };
+  }
+
+  function sync(): Promise<{ capabilities: Capability[]; resources: Resource[] }> {
+    const next = syncQueue.then(() => runSync(), () => runSync());
+    syncQueue = next.catch(() => undefined);
+    return next;
   }
 
   function unmount(): void {
@@ -431,6 +539,9 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
     pinnedDigests.clear();
     driftedToolVersions.clear();
     quarantinedTools.clear();
+    pinnedResourceDigests.clear();
+    driftedResourceVersions.clear();
+    quarantinedResources.clear();
     capabilities.length = 0;
     resources.length = 0;
   }

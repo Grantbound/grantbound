@@ -76,7 +76,7 @@ function webMcpAnnotationsFor(cap: AuthorizedCapability): WebMcpToolAnnotations 
 /** Project a Grantbound AuthorizedView into zero-dependency WebMCP tool descriptors. */
 export function projectToWebMcpTools(
   view: AuthorizedView,
-  options: WebMcpBridgeOptions & { isDisposed?: () => boolean },
+  options: WebMcpBridgeOptions & { isDisposed?: () => boolean; signal?: AbortSignal },
 ): WebMcpToolDescriptor[] {
   const baseContext: RequestContext = { channel: 'webmcp', ...(options.context ?? {}) };
   return view.capabilities.map(cap => {
@@ -91,7 +91,7 @@ export function projectToWebMcpTools(
         client?: WebMcpExecutionClient,
         execOptions?: { idempotencyKey?: string },
       ): Promise<{ receipt: Receipt; result?: unknown; provenanceTags: string[] }> {
-        if (options.isDisposed?.()) {
+        if (options.isDisposed?.() || options.signal?.aborted) {
           throw new Error('GB_WEBMCP_DISPOSED');
         }
         const prepared = await options.grantbound.prepare({
@@ -102,48 +102,52 @@ export function projectToWebMcpTools(
           purpose: baseContext.purpose,
           context: baseContext,
         });
-        if (options.isDisposed?.()) {
+        if (options.isDisposed?.() || options.signal?.aborted) {
           throw new Error('GB_WEBMCP_DISPOSED');
         }
+        const snapshottedInput = (
+          prepared.request.input && typeof prepared.request.input === 'object' && !Array.isArray(prepared.request.input)
+            ? prepared.request.input
+            : {}
+        ) as Record<string, unknown>;
         let confirmation: Confirmation | undefined;
         if (prepared.requiresConfirmation && options.confirmAction) {
           confirmation = await options.confirmAction({
             capability: cap,
-            input,
+            input: snapshottedInput,
             inputHash: prepared.inputHash,
             requestId: prepared.request.requestId!,
             client,
           });
         }
-        if (options.isDisposed?.()) {
+        if (options.isDisposed?.() || options.signal?.aborted) {
           throw new Error('GB_WEBMCP_DISPOSED');
         }
-        // Use the view's minted actionToken once, then mint a fresh token via project() on subsequent calls so repeat invocations succeed.
+        // Use the view's minted actionToken once, then mint a single fresh token for this capability on subsequent calls.
         let actionToken = unusedToken;
         unusedToken = undefined;
         if (!actionToken) {
-          const refreshed = await options.grantbound.project({
+          actionToken = await options.grantbound.issueCapabilityActionToken({
             subject: options.subject,
-            goal: options.goal,
+            capability: cap.id,
             scope: options.scope,
             context: baseContext,
-            issueTokens: true,
           });
-          actionToken = refreshed.capabilities.find(c => c.id === cap.id)?.actionToken;
         }
-        if (options.isDisposed?.()) {
+        if (options.isDisposed?.() || options.signal?.aborted) {
           throw new Error('GB_WEBMCP_DISPOSED');
         }
         return options.grantbound.executeWithResult({
           requestId: prepared.request.requestId,
           subject: options.subject,
           capability: cap.id,
-          input,
+          input: snapshottedInput,
           scope: options.scope,
           purpose: baseContext.purpose,
           actionToken,
           confirmation,
           idempotencyKey: execOptions?.idempotencyKey,
+          signal: options.signal,
           context: baseContext,
         });
       },
@@ -166,7 +170,8 @@ export async function bindWebMcpContext(
   let currentView: AuthorizedView;
   let currentTools: WebMcpToolDescriptor[] = [];
   let disposed = false;
-  let syncChain: Promise<AuthorizedView> = Promise.resolve(undefined as unknown as AuthorizedView);
+  let inFlightSync: Promise<AuthorizedView> | undefined;
+  let pendingResync = false;
 
   const clearRegistered = () => {
     if (activeController) {
@@ -181,7 +186,7 @@ export async function bindWebMcpContext(
     activeNames = [];
   };
 
-  const runSync = async (): Promise<AuthorizedView> => {
+  const runSyncOnce = async (): Promise<AuthorizedView> => {
     if (disposed) return currentView;
     const nextView = await options.grantbound.project({
       subject: options.subject,
@@ -196,19 +201,40 @@ export async function bindWebMcpContext(
     activeController = controller;
     currentTools = projectToWebMcpTools(currentView, {
       ...options,
+      signal: controller.signal,
       isDisposed: () => disposed || controller.signal.aborted,
     });
-    for (const tool of currentTools) {
-      modelContext.registerTool(tool, { signal: controller.signal });
-      activeNames.push(tool.name);
+    try {
+      for (const tool of currentTools) {
+        modelContext.registerTool(tool, { signal: controller.signal });
+        activeNames.push(tool.name);
+      }
+    } catch (error) {
+      clearRegistered();
+      throw error;
     }
     return currentView;
   };
 
   const sync = (): Promise<AuthorizedView> => {
-    const next = syncChain.then(() => runSync(), () => runSync());
-    syncChain = next;
-    return next;
+    if (inFlightSync) {
+      pendingResync = true;
+      return inFlightSync;
+    }
+    const runner = (async () => {
+      try {
+        let view = await runSyncOnce();
+        while (pendingResync && !disposed) {
+          pendingResync = false;
+          view = await runSyncOnce();
+        }
+        return view;
+      } finally {
+        inFlightSync = undefined;
+      }
+    })();
+    inFlightSync = runner;
+    return runner;
   };
 
   currentView = await sync();
@@ -226,6 +252,7 @@ export async function bindWebMcpContext(
     sync,
     dispose() {
       disposed = true;
+      pendingResync = false;
       unsubscribe();
       clearRegistered();
     },

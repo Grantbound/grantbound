@@ -55,7 +55,6 @@ from grantbound import (
     require_human_review,
     sanitize_tool_text,
     subject,
-    to_iso_ms,
     validate_schema,
     verify_action_token,
     verify_receipt_chain,

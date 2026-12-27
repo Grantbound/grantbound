@@ -88,6 +88,8 @@ create table if not exists gb_delegation_grants (
 
 create index if not exists gb_grants_recipient_expiry
   on gb_delegation_grants (to_subject_id, expires_at) where revoked_at is null;
+create index if not exists gb_grants_parent
+  on gb_delegation_grants (parent_grant_id) where parent_grant_id is not null;
 
 create table if not exists gb_prepared_actions (
   request_id text primary key,
@@ -116,6 +118,15 @@ create table if not exists gb_consumed_confirmations (
 
 create index if not exists gb_consumed_confirmations_expires
   on gb_consumed_confirmations (expires_at);
+create index if not exists gb_consumed_confirmations_consumed_at
+  on gb_consumed_confirmations (consumed_at desc);
+
+create table if not exists gb_quotas (
+  quota_key text primary key,
+  kind text not null check (kind in ('rate_limit', 'budget_cap')),
+  state_json jsonb not null,
+  updated_at timestamptz not null default now()
+);
 
 create table if not exists gb_receipts (
   id text primary key,
@@ -137,7 +148,7 @@ create table if not exists gb_receipts (
   reversible_by text,
   reversed_at timestamptz,
   scrubbed boolean not null default false,
-  seq integer,
+  seq bigint,
   prev_hash text,
   content_hash text,
   event_hash text,

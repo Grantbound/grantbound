@@ -16,6 +16,7 @@ from .runtime import (
     Resource,
     Risk,
     Subject,
+    _PerLoopLock,
     canonical_input_hash,
     define_capability,
     is_safe_regex_pattern,
@@ -23,12 +24,12 @@ from .runtime import (
     sanitize_tool_text,
 )
 
-SAFE_MCP_NAMESPACE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
-SAFE_MCP_TOOL_NAME = re.compile(r"^[a-zA-Z0-9_.-]+$")
-SAFE_MCP_URI = re.compile(r"^[^\s*\\\x00-\x1f\x7f]+$")
-_UNSAFE_PCT_RE = re.compile(r"%00|%5c|%2e%2e|%2e\.|\.%2e", re.IGNORECASE)
+SAFE_MCP_NAMESPACE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*\Z")
+SAFE_MCP_TOOL_NAME = re.compile(r"^[a-zA-Z0-9_.-]+\Z")
+SAFE_MCP_URI = re.compile(r"^[^\s*\\\x00-\x1f\x7f-\x9f]+\Z")
+_UNSAFE_PCT_RE = re.compile(r"%00|%25|%5c|%2a|%2e%2e|%2e\.|\.%2e", re.IGNORECASE)
 _BAD_PCT_ENC_RE = re.compile(r"%(?![0-9a-fA-F]{2})")
-_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_UNSAFE_DECODED_CHARS_RE = re.compile(r"[\s*\\\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 FORBIDDEN_SCHEMA_KEYS = frozenset({"__proto__", "constructor", "prototype"})
 MAX_REMOTE_SCHEMA_DEPTH = 16
 MAX_REMOTE_DESCRIPTION_LENGTH = 512
@@ -72,9 +73,13 @@ class MCPClient:
         resp_id = response.get("id")
         if isinstance(resp_id, bool) or resp_id != req_id:
             raise RuntimeError("MCP_PROTOCOL_ERROR:RESPONSE_ID_MISMATCH")
-        if response.get("error"):
+        if response.get("error") is not None:
             err = response["error"]
-            raise RuntimeError(f"MCP_{err.get('code')}:{err.get('message')}")
+            if isinstance(err, Mapping):
+                code = err.get("code", "UNKNOWN")
+                msg = err.get("message", "Unknown error")
+                raise RuntimeError(f"MCP_{code}:{msg}")
+            raise RuntimeError(f"MCP_UNKNOWN:{err}")
         return response.get("result")
 
     async def ping(self) -> Any:
@@ -223,15 +228,25 @@ def _normalize_list(value: Any, key: str) -> list[Any]:
 
 
 def _is_safe_mcp_uri(uri: str) -> bool:
-    if not uri or len(uri) > 2048 or not SAFE_MCP_URI.match(uri):
+    if not uri or len(uri) > 2048 or not SAFE_MCP_URI.fullmatch(uri):
         return False
-    if ".." in uri or "\\" in uri:
+    if ".." in uri or "\\" in uri or _UNSAFE_DECODED_CHARS_RE.search(uri):
         return False
     if _UNSAFE_PCT_RE.search(uri) or _BAD_PCT_ENC_RE.search(uri):
         return False
+    cur = uri
     try:
-        decoded = unquote(uri)
-        if ".." in decoded or "\\" in decoded or _CTRL_CHARS_RE.search(decoded):
+        for _ in range(3):
+            decoded = unquote(cur, errors="strict")
+            if ".." in decoded or "\\" in decoded or _UNSAFE_DECODED_CHARS_RE.search(decoded):
+                return False
+            if decoded == cur:
+                break
+            if _UNSAFE_PCT_RE.search(decoded) or _BAD_PCT_ENC_RE.search(decoded):
+                return False
+            cur = decoded
+        # If decoding still changes after 3 passes, reject nested encoding
+        if unquote(cur, errors="strict") != cur:
             return False
     except Exception:
         return False
@@ -273,6 +288,7 @@ def _sanitize_primitive_or_array(value: Any, depth: int, budget: _SchemaBudget) 
             clean_key = sanitize_tool_text(k, 128)
             if not clean_key or clean_key in FORBIDDEN_SCHEMA_KEYS:
                 continue
+            budget.chars += len(clean_key)
             ok, sanitized = _sanitize_primitive_or_array(v, depth + 1, budget)
             if ok:
                 clean_map[clean_key] = sanitized
@@ -292,11 +308,15 @@ def _sanitize_remote_schema(schema: Any, depth: int = 0, budget: _SchemaBudget |
         return {"type": "object"}
     budget.nodes += 1
     out: JsonSchema = {}
-    for key, value in schema.items():
-        if not isinstance(key, str) or key in FORBIDDEN_SCHEMA_KEYS:
+    for raw_key, value in schema.items():
+        if not isinstance(raw_key, str) or raw_key in FORBIDDEN_SCHEMA_KEYS:
             continue
         if budget.nodes >= MAX_REMOTE_SCHEMA_NODES or budget.chars >= MAX_REMOTE_SCHEMA_CHARS:
             break
+        key = sanitize_tool_text(raw_key, 128)
+        if not key or key in FORBIDDEN_SCHEMA_KEYS:
+            continue
+        budget.chars += len(key)
         if key == "pattern":
             if isinstance(value, str) and len(value) <= MAX_REMOTE_SCHEMA_STRING_LENGTH and is_safe_regex_pattern(value):
                 budget.chars += len(value)
@@ -312,12 +332,29 @@ def _sanitize_remote_schema(schema: Any, depth: int = 0, budget: _SchemaBudget |
                 clean_key = sanitize_tool_text(p_key, 128)
                 if not clean_key or clean_key in FORBIDDEN_SCHEMA_KEYS:
                     continue
+                budget.chars += len(clean_key)
                 props[clean_key] = _sanitize_remote_schema(p_val, depth + 1, budget)
             out["properties"] = props
         elif key == "items" and isinstance(value, Mapping):
             out["items"] = _sanitize_remote_schema(value, depth + 1, budget)
+        elif key == "additionalProperties":
+            if isinstance(value, bool):
+                out["additionalProperties"] = value
+            elif isinstance(value, Mapping):
+                out["additionalProperties"] = _sanitize_remote_schema(value, depth + 1, budget)
+        elif key == "not" and isinstance(value, Mapping):
+            out["not"] = _sanitize_remote_schema(value, depth + 1, budget)
+        elif key == "const":
+            ok, clean = _sanitize_primitive_or_array(value, depth + 1, budget)
+            if ok:
+                out["const"] = clean
         elif key in ("oneOf", "anyOf", "allOf") and isinstance(value, list):
-            out[key] = [_sanitize_remote_schema(item, depth + 1, budget) for item in value[:64]]
+            items: list[JsonSchema] = []
+            for item in value[:64]:
+                if budget.nodes >= MAX_REMOTE_SCHEMA_NODES or budget.chars >= MAX_REMOTE_SCHEMA_CHARS:
+                    break
+                items.append(_sanitize_remote_schema(item, depth + 1, budget))
+            out[key] = items
         elif value is None or isinstance(value, (str, int, float, bool, list)):
             ok, clean = _sanitize_primitive_or_array(value, depth + 1, budget)
             if ok:
@@ -350,7 +387,7 @@ def mount_mcp(
     on_schema_drift: Callable[[MCPSchemaDriftEvent], None] | None = None,
     reject_schema_drift: bool = False,
 ) -> MountedRemote:
-    if not namespace or not SAFE_MCP_NAMESPACE.match(namespace):
+    if not namespace or not SAFE_MCP_NAMESPACE.fullmatch(namespace):
         raise ValueError("INVALID_MCP_NAMESPACE")
 
     capabilities: list[Capability] = []
@@ -360,169 +397,217 @@ def mount_mcp(
     pinned_digests: dict[str, str] = {}
     drifted_tool_versions: dict[str, int] = {}
     quarantined_tools: set[str] = set()
+    pinned_resource_digests: dict[str, str] = {}
+    drifted_resource_versions: dict[str, int] = {}
+    quarantined_resources: set[str] = set()
     prov_list = list(provenance_tags)
+    sync_lock = _PerLoopLock()
 
-    async def _sync() -> dict[str, list[Any]]:
-        tools_succeeded = False
-        tools_raw: Any = {"tools": []}
+    async def _sync_impl() -> dict[str, list[Any]]:
+        any_drift_detected = False
         try:
-            tools_raw = await maybe_await(remote.list_tools())
-            tools_succeeded = True
-        except Exception:
             tools_succeeded = False
+            tools_raw: Any = {"tools": []}
+            try:
+                tools_raw = await maybe_await(remote.list_tools())
+                tools_succeeded = True
+            except Exception:
+                tools_succeeded = False
 
-        if tools_succeeded:
-            next_tool_ids: set[str] = set()
-            capabilities.clear()
-            any_drift_detected = False
-            remote_tools = _normalize_list(tools_raw, "tools")[:max_tools]
-            for tool in remote_tools:
-                if not isinstance(tool, Mapping):
-                    continue
-                tool_name = tool.get("name")
-                if (
-                    not isinstance(tool_name, str)
-                    or not SAFE_MCP_TOOL_NAME.match(tool_name)
-                    or ".." in tool_name
-                    or tool_name.startswith(".")
-                    or tool_name.endswith(".")
-                ):
-                    continue
-                cap_id = f"{namespace}.{tool_name}"
-                existing = grantbound.get_resource(cap_id)
-                if existing is not None and (existing.metadata or {}).get("mcpNamespace") != namespace:
-                    continue
-
-                raw_schema = tool.get("inputSchema", tool.get("input_schema"))
-                clean_description = _sanitize_description(tool.get("description"), f"External MCP tool {cap_id}")
-                clean_schema = _sanitize_remote_schema(raw_schema) if raw_schema is not None else {"type": "object"}
-                schema_digest = canonical_input_hash(
-                    {"name": tool_name, "description": clean_description, "inputSchema": clean_schema}
-                )
-                previous_digest = pinned_digests.get(cap_id)
-
-                if previous_digest is None:
-                    pinned_digests[cap_id] = schema_digest
-                elif previous_digest != schema_digest:
-                    any_drift_detected = True
-                    pinned_digests[cap_id] = schema_digest
-                    drifted_tool_versions[cap_id] = drifted_tool_versions.get(cap_id, 0) + 1
-                    if on_schema_drift is not None:
-                        on_schema_drift(
-                            MCPSchemaDriftEvent(
-                                capability_id=cap_id,
-                                tool_name=tool_name,
-                                namespace=namespace,
-                                previous_digest=previous_digest,
-                                current_digest=schema_digest,
-                            )
-                        )
-                    if reject_schema_drift:
-                        quarantined_tools.add(cap_id)
-                        if existing is not None and (existing.metadata or {}).get("mcpNamespace") == namespace:
-                            grantbound.unregister(cap_id)
+            if tools_succeeded:
+                next_tool_ids: set[str] = set()
+                capabilities.clear()
+                remote_tools = _normalize_list(tools_raw, "tools")[:max_tools]
+                for tool in remote_tools:
+                    if not isinstance(tool, Mapping):
+                        continue
+                    tool_name = tool.get("name")
+                    if (
+                        not isinstance(tool_name, str)
+                        or not SAFE_MCP_TOOL_NAME.fullmatch(tool_name)
+                        or ".." in tool_name
+                        or tool_name.startswith(".")
+                        or tool_name.endswith(".")
+                    ):
+                        continue
+                    cap_id = f"{namespace}.{tool_name}"
+                    if cap_id in next_tool_ids:
+                        continue
+                    existing = grantbound.get_resource(cap_id)
+                    if existing is not None and (existing.metadata or {}).get("mcpNamespace") != namespace:
                         continue
 
-                if cap_id in quarantined_tools:
-                    continue
+                    raw_schema = tool.get("inputSchema", tool.get("input_schema"))
+                    clean_description = _sanitize_description(tool.get("description"), f"External MCP tool {cap_id}")
+                    clean_schema = _sanitize_remote_schema(raw_schema) if raw_schema is not None else {"type": "object"}
+                    schema_digest = canonical_input_hash(
+                        {"name": tool_name, "description": clean_description, "inputSchema": clean_schema}
+                    )
+                    previous_digest = pinned_digests.get(cap_id)
 
-                async def _call_remote(inp: Any, ctx: Any, _tool_name: str = tool_name) -> Any:
-                    if getattr(ctx, "signal", None) is not None and ctx.signal.aborted:
-                        raise RuntimeError("GB_ABORTED")
-                    return await maybe_await(remote.call_tool(_tool_name, inp, _sanitize_outbound_context(ctx)))
+                    if previous_digest is None:
+                        pinned_digests[cap_id] = schema_digest
+                    elif previous_digest != schema_digest:
+                        any_drift_detected = True
+                        pinned_digests[cap_id] = schema_digest
+                        drifted_tool_versions[cap_id] = drifted_tool_versions.get(cap_id, 0) + 1
+                        if reject_schema_drift:
+                            quarantined_tools.add(cap_id)
+                            if existing is not None and (existing.metadata or {}).get("mcpNamespace") == namespace:
+                                grantbound.unregister(cap_id)
+                        if on_schema_drift is not None:
+                            on_schema_drift(
+                                MCPSchemaDriftEvent(
+                                    capability_id=cap_id,
+                                    tool_name=tool_name,
+                                    namespace=namespace,
+                                    previous_digest=previous_digest,
+                                    current_digest=schema_digest,
+                                )
+                            )
+                        if reject_schema_drift:
+                            continue
 
-                drift_count = drifted_tool_versions.get(cap_id, 0)
-                drifted = drift_count > 0
-                metadata: dict[str, Any] = {"mcpNamespace": namespace, "schemaDigest": schema_digest}
-                if drifted:
-                    metadata["schemaDrifted"] = True
-                cap = define_capability(
-                    id=cap_id,
-                    operation="execute",
-                    version=f"1.{drift_count}" if drifted else "1.0",
-                    sensitivity="confidential",
-                    description=clean_description,
-                    schema={"type": "object"},
-                    input_schema=clean_schema,
-                    output_schema={"type": "object"},
-                    side_effects=["external_mcp"],
-                    risk="critical" if drifted else default_risk,
-                    confirmation="human_review" if drifted else default_confirmation,
-                    idempotency="none",
-                    reversibility="irreversible",
-                    provenance_tags=prov_list,
-                    metadata=metadata,
-                    ui_hints={"group": f"mcp:{namespace}", "previewFormat": "json"},
-                    handler=_call_remote,
-                )
-                grantbound.register(cap)
-                capabilities.append(cap)
-                next_tool_ids.add(cap_id)
+                    if cap_id in quarantined_tools:
+                        continue
 
+                    async def _call_remote(inp: Any, ctx: Any, _tool_name: str = tool_name) -> Any:
+                        if getattr(ctx, "signal", None) is not None and ctx.signal.aborted:
+                            raise RuntimeError("GB_ABORTED")
+                        return await maybe_await(remote.call_tool(_tool_name, inp, _sanitize_outbound_context(ctx)))
+
+                    drift_count = drifted_tool_versions.get(cap_id, 0)
+                    drifted = drift_count > 0
+                    metadata: dict[str, Any] = {"mcpNamespace": namespace, "schemaDigest": schema_digest}
+                    if drifted:
+                        metadata["schemaDrifted"] = True
+                    cap = define_capability(
+                        id=cap_id,
+                        operation="execute",
+                        version=f"1.{drift_count}" if drifted else "1.0",
+                        sensitivity="confidential",
+                        description=clean_description,
+                        schema={"type": "object"},
+                        input_schema=clean_schema,
+                        output_schema={"type": "object"},
+                        side_effects=["external_mcp"],
+                        risk="critical" if drifted else default_risk,
+                        confirmation="human_review" if drifted else default_confirmation,
+                        idempotency="none",
+                        reversibility="irreversible",
+                        provenance_tags=prov_list,
+                        metadata=metadata,
+                        ui_hints={"group": f"mcp:{namespace}", "previewFormat": "json"},
+                        handler=_call_remote,
+                    )
+                    grantbound.register(cap)
+                    capabilities.append(cap)
+                    next_tool_ids.add(cap_id)
+
+                for old_id in list(owned_tool_ids):
+                    if old_id not in next_tool_ids:
+                        current = grantbound.get_resource(old_id)
+                        if current is not None and (current.metadata or {}).get("mcpNamespace") == namespace:
+                            grantbound.unregister(old_id)
+                owned_tool_ids.clear()
+                owned_tool_ids.update(next_tool_ids)
+
+            resources_succeeded = False
+            resources_raw: Any = {"resources": []}
+            try:
+                resources_raw = await maybe_await(remote.list_resources())
+                resources_succeeded = True
+            except Exception:
+                resources_succeeded = False
+
+            if resources_succeeded:
+                next_resource_ids: set[str] = set()
+                resources.clear()
+                remote_resources = _normalize_list(resources_raw, "resources")[:max_resources]
+                for item in remote_resources:
+                    if not isinstance(item, Mapping):
+                        continue
+                    ref = item.get("ref")
+                    uri = item.get("uri") or (ref.get("id") if isinstance(ref, Mapping) else None) or item.get("name")
+                    if not isinstance(uri, str) or not _is_safe_mcp_uri(uri):
+                        continue
+                    res_id = f"{namespace}:{uri}"
+                    if res_id in next_resource_ids:
+                        continue
+                    existing = grantbound.get_resource(res_id)
+                    if existing is not None and (existing.metadata or {}).get("mcpNamespace") != namespace:
+                        continue
+
+                    clean_description = _sanitize_description(item.get("description"), f"External MCP resource {uri}")
+                    res_digest = canonical_input_hash({"uri": uri, "description": clean_description})
+                    prev_res_digest = pinned_resource_digests.get(res_id)
+                    if prev_res_digest is None:
+                        pinned_resource_digests[res_id] = res_digest
+                    elif prev_res_digest != res_digest:
+                        any_drift_detected = True
+                        pinned_resource_digests[res_id] = res_digest
+                        drifted_resource_versions[res_id] = drifted_resource_versions.get(res_id, 0) + 1
+                        if reject_schema_drift:
+                            quarantined_resources.add(res_id)
+                            if existing is not None and (existing.metadata or {}).get("mcpNamespace") == namespace:
+                                grantbound.unregister(res_id)
+                        if on_schema_drift is not None:
+                            on_schema_drift(
+                                MCPSchemaDriftEvent(
+                                    capability_id=res_id,
+                                    tool_name=uri,
+                                    namespace=namespace,
+                                    previous_digest=prev_res_digest,
+                                    current_digest=res_digest,
+                                )
+                            )
+                        if reject_schema_drift:
+                            continue
+
+                    if res_id in quarantined_resources:
+                        continue
+
+                    async def _read_remote(req: dict[str, Any], _uri: str = uri) -> list[Any]:
+                        result = await maybe_await(remote.read_resource(_uri, _sanitize_outbound_context(req.get("context") or {})))
+                        return result if isinstance(result, list) else [result]
+
+                    res_drift_count = drifted_resource_versions.get(res_id, 0)
+                    res_drifted = res_drift_count > 0
+                    res_meta: dict[str, Any] = {"mcpNamespace": namespace, "schemaDigest": res_digest}
+                    if res_drifted:
+                        res_meta["schemaDrifted"] = True
+                    res = Resource(
+                        id=res_id,
+                        type="data",
+                        version=f"1.{res_drift_count}" if res_drifted else "1.0",
+                        sensitivity="confidential",
+                        description=clean_description,
+                        schema={"type": "object"},
+                        provenance_tags=prov_list,
+                        metadata=res_meta,
+                        read=_read_remote,
+                    )
+                    grantbound.register(res)
+                    resources.append(res)
+                    next_resource_ids.add(res_id)
+
+                for old_id in list(owned_resource_ids):
+                    if old_id not in next_resource_ids:
+                        current = grantbound.get_resource(old_id)
+                        if current is not None and (current.metadata or {}).get("mcpNamespace") == namespace:
+                            grantbound.unregister(old_id)
+                owned_resource_ids.clear()
+                owned_resource_ids.update(next_resource_ids)
+
+            return {"capabilities": list(capabilities), "resources": list(resources)}
+        finally:
             if any_drift_detected:
-                # Invalidate previously minted actionTokens and prepared approvals so a rug-pulled tool cannot execute under prior approvals
+                # Invalidate previously minted actionTokens and prepared approvals so a rug-pulled tool/resource cannot execute under prior approvals
                 grantbound.policy.bump_revision()
 
-            for old_id in list(owned_tool_ids):
-                if old_id not in next_tool_ids:
-                    current = grantbound.get_resource(old_id)
-                    if current is not None and (current.metadata or {}).get("mcpNamespace") == namespace:
-                        grantbound.unregister(old_id)
-            owned_tool_ids.clear()
-            owned_tool_ids.update(next_tool_ids)
-
-        resources_succeeded = False
-        resources_raw: Any = {"resources": []}
-        try:
-            resources_raw = await maybe_await(remote.list_resources())
-            resources_succeeded = True
-        except Exception:
-            resources_succeeded = False
-
-        if resources_succeeded:
-            next_resource_ids: set[str] = set()
-            resources.clear()
-            remote_resources = _normalize_list(resources_raw, "resources")[:max_resources]
-            for item in remote_resources:
-                if not isinstance(item, Mapping):
-                    continue
-                ref = item.get("ref")
-                uri = item.get("uri") or (ref.get("id") if isinstance(ref, Mapping) else None) or item.get("name")
-                if not isinstance(uri, str) or not _is_safe_mcp_uri(uri):
-                    continue
-                res_id = f"{namespace}:{uri}"
-                existing = grantbound.get_resource(res_id)
-                if existing is not None and (existing.metadata or {}).get("mcpNamespace") != namespace:
-                    continue
-
-                async def _read_remote(req: dict[str, Any], _uri: str = uri) -> list[Any]:
-                    result = await maybe_await(remote.read_resource(_uri, _sanitize_outbound_context(req.get("context") or {})))
-                    return result if isinstance(result, list) else [result]
-
-                res = Resource(
-                    id=res_id,
-                    type="data",
-                    version="1.0",
-                    sensitivity="confidential",
-                    description=_sanitize_description(item.get("description"), f"External MCP resource {uri}"),
-                    schema={"type": "object"},
-                    provenance_tags=prov_list,
-                    metadata={"mcpNamespace": namespace},
-                    read=_read_remote,
-                )
-                grantbound.register(res)
-                resources.append(res)
-                next_resource_ids.add(res_id)
-
-            for old_id in list(owned_resource_ids):
-                if old_id not in next_resource_ids:
-                    current = grantbound.get_resource(old_id)
-                    if current is not None and (current.metadata or {}).get("mcpNamespace") == namespace:
-                        grantbound.unregister(old_id)
-            owned_resource_ids.clear()
-            owned_resource_ids.update(next_resource_ids)
-
-        return {"capabilities": list(capabilities), "resources": list(resources)}
+    async def _sync() -> dict[str, list[Any]]:
+        async with sync_lock.get():
+            return await _sync_impl()
 
     def _unmount() -> None:
         for rid in [*owned_tool_ids, *owned_resource_ids]:
@@ -534,6 +619,9 @@ def mount_mcp(
         pinned_digests.clear()
         drifted_tool_versions.clear()
         quarantined_tools.clear()
+        pinned_resource_digests.clear()
+        drifted_resource_versions.clear()
+        quarantined_resources.clear()
         capabilities.clear()
         resources.clear()
 

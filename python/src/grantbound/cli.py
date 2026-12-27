@@ -17,8 +17,12 @@ from .runtime import (
     Grantbound,
     MCPPrompt,
     MCPServer,
+    Operation,
+    RequestContext,
+    Scope,
     Subject,
     create_mcp_server,
+    maybe_await,
     subject,
 )
 
@@ -42,7 +46,7 @@ Commands:
 Flags:
   --host <module>              Python module or file exporting grantbound
   --subject <id>               principal for this call
-  --approver <id>              human approver principal for --confirm
+  --approver <id>              human approver principal for --confirm (requires host opt-in)
   --purpose <text>             request purpose
   --scope <json>               request scope object
   --context <json>             extra request context
@@ -50,7 +54,7 @@ Flags:
   --args <json>                tool or prompt arguments
   --request-id <id>            prepared requestId for tools call / resources read
   --action-token <token>       actionToken from tools list / project()
-  --confirm                    bind confirmation to the current subject and args
+  --confirm                    bind confirmation to the authenticated subject and args
   --idempotency-key <key>      required when the capability says so
   --delegation <json>          DelegationGrant JSON for an attenuated call
   --help                       print this message
@@ -62,6 +66,10 @@ class GrantboundCliHost:
     grantbound: Grantbound
     name: str | None = None
     authenticate: Callable[[dict[str, Any]], Union[Subject, Awaitable[Subject]]] | None = None
+    resolve_context: Callable[[dict[str, Any], Subject, RequestContext], Union[RequestContext, Awaitable[RequestContext]]] | None = None
+    resolve_scope: Callable[[dict[str, Any], Subject, Scope | None], Union[Scope | None, Awaitable[Scope | None]]] | None = None
+    resolve_confirmation: Callable[[dict[str, Any], Subject, Confirmation | None], Union[Confirmation | None, Awaitable[Confirmation | None]]] | None = None
+    allow_approver_flag: bool = False
     prompts: list[MCPPrompt] | None = None
 
 
@@ -101,10 +109,17 @@ def _parse_argv(argv: Sequence[str]) -> _ParsedCli:
     parsed = _ParsedCli()
     i = 0
     n = len(argv)
+    end_of_options = False
     while i < n:
         token = argv[i]
         i += 1
         if not token:
+            continue
+        if end_of_options:
+            parsed.command.append(token)
+            continue
+        if token == "--":
+            end_of_options = True
             continue
         if token in ("--help", "-h"):
             parsed.help = True
@@ -198,12 +213,20 @@ async def load_grantbound_cli_host(module_path: str) -> GrantboundCliHost:
             grantbound=gb,
             name=host_obj.get("name"),
             authenticate=host_obj.get("authenticate"),
+            resolve_context=host_obj.get("resolve_context", host_obj.get("resolveContext")),
+            resolve_scope=host_obj.get("resolve_scope", host_obj.get("resolveScope")),
+            resolve_confirmation=host_obj.get("resolve_confirmation", host_obj.get("resolveConfirmation")),
+            allow_approver_flag=bool(host_obj.get("allow_approver_flag", host_obj.get("allowApproverFlag", False))),
             prompts=host_obj.get("prompts"),
         )
     return GrantboundCliHost(
         grantbound=gb,
         name=getattr(host_obj, "name", None),
         authenticate=getattr(host_obj, "authenticate", None),
+        resolve_context=getattr(host_obj, "resolve_context", None),
+        resolve_scope=getattr(host_obj, "resolve_scope", None),
+        resolve_confirmation=getattr(host_obj, "resolve_confirmation", None),
+        allow_approver_flag=bool(getattr(host_obj, "allow_approver_flag", False)),
         prompts=getattr(host_obj, "prompts", None),
     )
 
@@ -220,18 +243,31 @@ class GrantboundCli:
                 grantbound=self._host.grantbound,
                 name=self._host.name or "grantbound-cli",
                 authenticate=self._host.authenticate,
+                resolve_context=self._host.resolve_context,
+                resolve_scope=self._host.resolve_scope,
+                resolve_confirmation=self._host.resolve_confirmation,
                 prompts=self._host.prompts,
             )
         return self._cached_server
 
-    async def run(self, argv: Sequence[str], write: Callable[[str], None] | None = None) -> GrantboundCliResult:
+    async def run(
+        self,
+        argv: Sequence[str],
+        write: Callable[[str], None] | None = None,
+        write_error: Callable[[str], None] | None = None,
+    ) -> GrantboundCliResult:
         return await run_grantbound_cli(
             argv=argv,
             grantbound=self._host.grantbound,
             name=self._host.name,
             authenticate=self._host.authenticate,
+            resolve_context=self._host.resolve_context,
+            resolve_scope=self._host.resolve_scope,
+            resolve_confirmation=self._host.resolve_confirmation,
+            allow_approver_flag=self._host.allow_approver_flag,
             prompts=self._host.prompts,
             write=write,
+            write_error=write_error,
         )
 
 
@@ -245,17 +281,23 @@ async def run_grantbound_cli(
     grantbound: Grantbound | None = None,
     name: str | None = None,
     authenticate: Callable[[dict[str, Any]], Union[Subject, Awaitable[Subject]]] | None = None,
+    resolve_context: Callable[[dict[str, Any], Subject, RequestContext], Union[RequestContext, Awaitable[RequestContext]]] | None = None,
+    resolve_scope: Callable[[dict[str, Any], Subject, Scope | None], Union[Scope | None, Awaitable[Scope | None]]] | None = None,
+    resolve_confirmation: Callable[[dict[str, Any], Subject, Confirmation | None], Union[Confirmation | None, Awaitable[Confirmation | None]]] | None = None,
+    allow_approver_flag: bool = False,
     prompts: Sequence[MCPPrompt] | None = None,
     write: Callable[[str], None] | None = None,
+    write_error: Callable[[str], None] | None = None,
 ) -> GrantboundCliResult:
     writer = write or (lambda text: sys.stdout.write(text))
+    err_writer = write_error or (write if write is not None else (lambda text: sys.stderr.write(text)))
     try:
         parsed = _parse_argv(argv)
         if parsed.help:
             writer(USAGE)
             return GrantboundCliResult(exit_code=0)
         if not parsed.command:
-            writer(USAGE)
+            err_writer(USAGE)
             return GrantboundCliResult(exit_code=2)
 
         host: GrantboundCliHost | None = None
@@ -264,12 +306,21 @@ async def run_grantbound_cli(
                 grantbound=grantbound,
                 name=name,
                 authenticate=authenticate,
+                resolve_context=resolve_context,
+                resolve_scope=resolve_scope,
+                resolve_confirmation=resolve_confirmation,
+                allow_approver_flag=allow_approver_flag,
                 prompts=list(prompts) if prompts is not None else None,
             )
         elif parsed.host is not None:
             host = await load_grantbound_cli_host(parsed.host)
         if host is None or host.grantbound is None:
             raise ValueError("Provide --host <module> or pass grantbound to run_grantbound_cli")
+
+        custom_resolve_confirmation = host.resolve_confirmation or resolve_confirmation
+        eff_allow_approver = bool(host.allow_approver_flag or allow_approver_flag)
+        if parsed.approver_id and not eff_allow_approver and custom_resolve_confirmation is None:
+            raise ValueError("CLI --approver requires explicit host opt-in (allow_approver_flag=True or custom resolve_confirmation)")
 
         method, extra = _to_method(parsed.command)
         if (
@@ -293,25 +344,14 @@ async def run_grantbound_cli(
         if purpose is not None:
             context["purpose"] = purpose
 
-        cap_name = extra.get("name") if isinstance(extra.get("name"), str) else None
-        confirmed_by = parsed.approver_id or parsed.subject_id
-        approver_subject = subject(parsed.approver_id, {}, True) if parsed.approver_id else None
-        confirmation_obj: Confirmation | None = None
-        if parsed.confirm and parsed.subject_id and confirmed_by and cap_name:
-            confirmation_obj = Confirmation(
-                input_hash=host.grantbound.confirmation_hash(
-                    cap_name,
-                    parsed.args,
-                    subject_id=parsed.subject_id,
-                    scope=parsed.scope,
-                    purpose=purpose,
-                    request_id=parsed.request_id,
-                ),
-                confirmed_by=confirmed_by,
-                approver_subject=approver_subject,
-            )
+        def _default_auth(incoming: dict[str, Any]) -> Subject:
+            raw_id = (incoming.get("params") or {}).get("subjectId")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                return subject("anonymous", {}, False)
+            return subject(raw_id.strip(), {}, True)
 
-        request: dict[str, Any] = {
+        auth_fn = host.authenticate or authenticate or _default_auth
+        base_request: dict[str, Any] = {
             "jsonrpc": "2.0",
             "id": 1,
             "method": method,
@@ -323,26 +363,75 @@ async def run_grantbound_cli(
                 "arguments": parsed.args,
                 "requestId": parsed.request_id,
                 "actionToken": parsed.action_token,
-                "confirmation": confirmation_obj.to_dict() if confirmation_obj is not None else None,
                 "idempotencyKey": parsed.idempotency_key,
                 "delegation": parsed.delegation,
                 **extra,
             },
         }
+        authenticated_subject = await maybe_await(auth_fn(base_request))
 
-        def _default_auth(incoming: dict[str, Any]) -> Subject:
-            raw_id = (incoming.get("params") or {}).get("subjectId")
-            if not isinstance(raw_id, str) or not raw_id.strip():
-                return subject("anonymous", {}, False)
-            return subject(raw_id.strip(), {}, True)
+        target_resource_id: str | None = None
+        confirm_operation: Operation | None = None
+        confirm_input: Any = parsed.args
+        if method == "resources/read":
+            raw_uri = extra.get("uri")
+            if isinstance(raw_uri, str):
+                target_resource_id = raw_uri[len("grantbound://"):] if raw_uri.startswith("grantbound://") else raw_uri
+                confirm_operation = "read"
+                confirm_input = {}
+        elif method == "prompts/get":
+            raw_name = extra.get("name")
+            if isinstance(raw_name, str):
+                target_resource_id = (
+                    f"prompt:{raw_name}"
+                    if host.grantbound.get_resource(f"prompt:{raw_name}") is not None
+                    else raw_name
+                    if host.grantbound.get_resource(raw_name) is not None
+                    else f"prompt:{raw_name}"
+                )
+                confirm_operation = "read"
+                confirm_input = parsed.args
+        else:
+            raw_name = extra.get("name")
+            if isinstance(raw_name, str):
+                target_resource_id = raw_name
+
+        confirmed_by = parsed.approver_id or authenticated_subject.id
+        approver_subject = subject(parsed.approver_id, {}, True) if (parsed.approver_id and eff_allow_approver) else None
+        confirmation_obj: Confirmation | None = None
+        if parsed.confirm and authenticated_subject.authenticated and confirmed_by and target_resource_id:
+            confirmation_obj = Confirmation(
+                input_hash=host.grantbound.confirmation_hash(
+                    target_resource_id,
+                    confirm_input,
+                    confirm_operation,
+                    subject_id=authenticated_subject.id,
+                    scope=parsed.scope,
+                    purpose=purpose,
+                    request_id=parsed.request_id,
+                ),
+                confirmed_by=confirmed_by,
+                approver_subject=approver_subject,
+            )
+
+        request: dict[str, Any] = {
+            **base_request,
+            "params": {
+                **base_request["params"],
+                "confirmation": confirmation_obj.to_dict() if confirmation_obj is not None else None,
+            },
+        }
+
+        custom_resolve_context = host.resolve_context or resolve_context
+        custom_resolve_scope = host.resolve_scope or resolve_scope
 
         server = create_mcp_server(
             grantbound=host.grantbound,
             name=host.name or name or "grantbound-cli",
-            authenticate=host.authenticate or authenticate or _default_auth,
-            resolve_context=lambda _req, _sub, _ctx: context,
-            resolve_scope=lambda _req, _sub, _sc: parsed.scope,
-            resolve_confirmation=lambda _req, _sub, wire_conf: confirmation_obj if confirmation_obj is not None else wire_conf,
+            authenticate=lambda _req: authenticated_subject,
+            resolve_context=custom_resolve_context or (lambda _req, _sub, _ctx: context),
+            resolve_scope=custom_resolve_scope or (lambda _req, _sub, _sc: parsed.scope),
+            resolve_confirmation=custom_resolve_confirmation or (lambda _req, _sub, wire_conf: confirmation_obj if confirmation_obj is not None else wire_conf),
             prompts=host.prompts or prompts,
         )
         response = await server.handle(request)
@@ -353,7 +442,7 @@ async def run_grantbound_cli(
         is_err = isinstance(res_obj, dict) and bool(res_obj.get("isError"))
         return GrantboundCliResult(exit_code=1 if is_err else 0, response=response)
     except Exception as exc:
-        writer(f"{str(exc) or 'CLI failed'}\n{USAGE}")
+        err_writer(f"{str(exc) or 'CLI failed'}\n{USAGE}")
         return GrantboundCliResult(exit_code=2)
 
 

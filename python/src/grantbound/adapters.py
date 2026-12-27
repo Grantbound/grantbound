@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from .runtime import ExecutionContext, JsonSchema, Resource
+from .runtime import Capability, ExecutionContext, JsonSchema, Resource, _has_control_chars
 
 
 @dataclass
@@ -32,6 +32,7 @@ class AgentAction:
 @runtime_checkable
 class ResourceRegistry(Protocol):
     def register(self, resource: Resource) -> None: ...
+    def unregister(self, resource_id: str) -> bool: ...
     def get(self, resource_id: str) -> Resource | None: ...
     def list(self) -> list[Resource]: ...
 
@@ -48,7 +49,26 @@ class MemoryResourceRegistry:
         self._resources: dict[str, Resource] = {}
 
     def register(self, resource: Resource) -> None:
+        if (
+            not isinstance(resource.id, str)
+            or len(resource.id) == 0
+            or "*" in resource.id
+            or _has_control_chars(resource.id)
+        ):
+            raise ValueError("GB_INVALID_RESOURCE_ID")
+        if isinstance(resource, Capability) and resource.type == "capability" and resource.operation == "delete":
+            if resource.confirmation == "none":
+                resource = Capability(
+                    **{
+                        **resource.__dict__,
+                        "risk": "high" if resource.risk in ("low", "medium") else resource.risk,
+                        "confirmation": "explicit",
+                    }
+                )
         self._resources[resource.id] = resource
+
+    def unregister(self, resource_id: str) -> bool:
+        return self._resources.pop(resource_id, None) is not None
 
     def get(self, resource_id: str) -> Resource | None:
         return self._resources.get(resource_id)
