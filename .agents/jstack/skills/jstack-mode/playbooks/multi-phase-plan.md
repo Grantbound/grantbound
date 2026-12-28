@@ -1,19 +1,14 @@
-# Playbook: Multi-Phase or Multi-PR Plan
+# Playbook: Multi-Phase or Multi-PR Plan (Execution DAG)
 
-**You own the execution graph, not the code. The deliverable is a verifiable PR-by-PR checklist with disjoint ownership that parallel workers can execute cleanly and the operator can audit.**
+**Turn a multi-step initiative into a visual Execution-DAG workflow diagram and concurrency plan (Serial Main Agent by default, optional `ARENA` scouts for open forks, and explicitly tagged Writer `SWARM` candidates for operator opt-in) so zero context is wasted and the user decides when parallelism earns its overhead.**
 
-1. **Skip trivial work:** If the change fits cleanly in 1–2 files with an obvious shape, skip the plan, say so, and proceed directly to `playbooks/feature.md` or `playbooks/bug-fix.md`.
-2. **Ground in PSP & Spec:** If `docs/psp/` or `docs/specs/<slug>-prd.md` + `feature_list.json` exist, align every PR directly to vertical slices and Explicit Exclusions (`spec-prd`).
-3. **Settle empirical forks first:** Resolve technical or UX forks with a throwaway prototype (`playbooks/prototype.md` — single self-contained `.html` file for UI/product forks) before freezing the plan. Ask the operator only about product/preference calls no run can settle.
-4. **Write the plan file (`docs/specs/<slug>-plan.md`):**
-   - Open with: goal, PR IDs in landing order, and an explicit **dependency graph** showing which PRs branch independently from trunk vs. stack, plus **disjoint file ownership** per PR (`separate-before-serializing-shared-state`).
-   - One section per PR (`sequence-verifiable-units`) with checkboxes for:
-     - Prerequisites / dependencies
-     - Owned files (`Owns` / `Do NOT touch`)
-     - The single behavior change built
-     - Observable user/system result
-     - Verification boxes: **Unit/Integration**, **Live Surface** (concrete scenario + pass predicate), **Perf/Security** (metric/probe/threshold if relevant), and **Holdout Scenario** ID (if defined).
-     - Explicit **Human Review Gate** tag on any PR changing user interaction, public APIs, auth/security, or data schemas.
-5. **Pause at Human Interrupt Gate #2 (Plan Approval):** Hand back the plan path and stop. Implementation starts only on the operator's explicit go.
+1. **Skip trivial work:** If the change fits cleanly in 1-2 files with an obvious shape, skip the plan, say so, and proceed directly in the main agent via `playbooks/feature.md` or `playbooks/bug-fix.md`.
+2. **Ground in PSP & Spec:** If `docs/psp/` or `docs/specs/<slug>-prd.md` + `feature_list.json` exist, align every chunk directly to vertical slices and Explicit Exclusions (`spec-prd`).
+3. **Settle empirical forks first:** Resolve technical or UX forks before freezing the plan — single self-contained `.html` prototype (`playbooks/prototype.md`) for UI/product forks, or 3-5 `orchestrate` (`ARENA` `ROLE: SCOUT`) explorers in disposable CDEs/sandboxes for architecture/methodology forks (zero main-repo writes). Ask the operator only about product/preference calls no run can settle.
+4. **Write the Execution-DAG plan (`docs/specs/<slug>-plan.md`):**
+   - **Visual Execution-DAG Diagram (Mermaid `flowchart LR` / `flowchart TD`):** Render every chunk (`C1 -> C2 -> [C3 || C4 || C5] -> C6 Join`), explicitly labeling each node as `Serial (Main Agent)`, `ARENA Scouts (Disposable CDE)`, `Parallel Candidate (Explicit SWARM Opt-In)`, or `Serial Join Barrier (Main Agent)`.
+   - **Concurrency Recommendation Table:** Treat execution like Python concurrency optimization — for each chunk or group, state: `Mode`, `Owns` / `Do NOT touch` globs (`separate-before-serializing-shared-state`), `Why` (shared mental model / blocking upstream contract / wall-clock speedup vs. cold-start & join cost), and whether high-risk `ROLE: SCOUT` verification (`HOLDOUT-SCENARIOS` / `INTERROGATE`) runs at the Join Barrier.
+   - **Per-Chunk Checklist (`sequence-verifiable-units`):** Prerequisites, owned files, the single behavior change built, observable user/system result, verification boxes (**Unit/Integration**, **Live Surface**, **Perf/Security/Contract**, **Holdout Scenario**), and an explicit **Human Review Gate** tag on any PR changing UX, public APIs, auth/security, or DB schemas.
+5. **Pause at Human Interrupt Gate #2 (Plan & Concurrency Approval):** Hand back the plan path and ask the operator to approve the plan AND choose execution mode: **Run all chunks serially in this main agent (default)** OR **explicitly authorize Writer `SWARM`** on named parallel candidate chunks.
 
-**Reply:** Plan file path, PR dependency graph with independent vs. stacked lanes, review-gated PRs, and any items remaining unproven.
+**Reply:** Plan file path, inline Mermaid Execution DAG, Concurrency Recommendation Table, review-gated PRs, and the explicit Serial vs. Writer `SWARM` prompt for the operator.

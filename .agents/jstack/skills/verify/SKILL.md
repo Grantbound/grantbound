@@ -1,7 +1,7 @@
 ---
 name: verify
 description: >-
-  End-to-end verification, testing, and empirical proof skill with seven modes:
+  End-to-end verification, testing, and empirical proof skill with eight modes:
   CREATE-HARNESS (generate a project-local verify-<app> skill and user-POV
   feature map for any language or platform), MAINTAIN-HARNESS (anti-drift audit
   and live re-verification of an existing verify-<app> skill), TDD (pragmatic
@@ -10,8 +10,11 @@ description: >-
   measured speedup, latency, or eval number), HOLDOUT-SCENARIOS (independent
   behavioral scenario evaluation against the running app or Digital Twins),
   SWARM-QA (headless adversarial bot fuzzing/griefing with deterministic
-  replay), and REPO-EVAL (lightweight repo-specific & personal transcript eval
-  suite grading models, prompts, and skills against real historical tickets).
+  replay), REPO-EVAL (lightweight repo-specific & personal transcript eval
+  suite grading models, prompts, and skills against real historical tickets),
+  and LOAD-TEST (open-loop baseline, ramp/breakpoint, spike, and soak load
+  testing grounded in docs/system-context.md against isolated sandboxes and
+  Digital Twins using k6 or Locust).
 ---
 
 # Verify (`verify`)
@@ -26,7 +29,8 @@ Compilation, typechecks, lint, and self-reports are never proof that software wo
 | **`BENCHMARK`** | Vetting any measured speedup, regression, throughput, latency, or eval number |
 | **`HOLDOUT-SCENARIOS`** | Evaluating a built feature/slice independently against holdout user stories (`scenarios/`) |
 | **`SWARM-QA`** | Unleashing headless agents/bots to fuzz, stress, and break user flows until invariants fail |
-| **`REPO-EVAL`** | Grading frontier models, prompts, or skills on 5–10 real tickets & past failure transcripts from this repo |
+| **`REPO-EVAL`** | Grading frontier models, prompts, or skills on 5-10 real tickets & past failure transcripts from this repo |
+| **`LOAD-TEST`** | Proving RPS headroom, p95/p99 latency, and leak/pool stability via open-loop baseline, ramp, spike, or soak tests (`k6` / `Locust`) |
 
 ---
 
@@ -66,7 +70,7 @@ Run it cold once: **Launch → Doctor → Drive 1 mapped feature → Capture evi
 Keep an existing `verify-<app>` skill honest without editing product code (edit scope is strictly the `verify-<app>` directory).
 
 1. **Locate & check index hygiene:** Confirm `features/README.md` matches actual feature files.
-2. **Source wave (parallel read-only):** Fan out read-only subagents (1 per feature file) to trace current source entry points, flag drift, and propose 1 concrete live recipe. Also sweep recent git churn for unmapped user-facing surfaces.
+2. **Source check (main agent by default):** On small/medium repos (<=5 feature files), trace source entry points directly in the main agent. Only fan out read-only `ROLE: SCOUT` subagents (zero repo writes) on large multi-surface repos to flag drift and propose 1 concrete live recipe. Also sweep recent git churn for unmapped user-facing surfaces.
 3. **Single live pass (coordinator-owned):** Run Launch → Doctor → drive every affected feature serially (or per-session per Launch rules) → verify proof survives cleanup with zero leaked processes/ports. Mark genuinely unreachable features `verified-unreachable` with exact missing prereqs.
 4. **Triage & emit outcome:** Separate doc drift (fix in PR), harness gap (fix or report), and real product bugs (report separately; never fix product code in the upkeep PR). Report outcome: `clean` (no PR), `changed` (1 PR), or `blocked`.
 
@@ -77,7 +81,7 @@ Keep an existing `verify-<app>` skill honest without editing product code (edit 
 Prefer **no new test over a fragile/implementation-coupled test**.
 
 1. Understand the bug or invariant and find the narrowest existing test file.
-2. Write a **behavior-focused** failing test (asserting observables users/callers see — passes the two-mutation test: breaks when behavior breaks, survives internal refactors).
+2. Write a **behavior-focused** failing test (asserting observables users/callers see — passes the two-mutation test: breaks when behavior breaks, survives internal refactors). When touching published APIs or webhooks, also run contract compatibility and schema conformance checks (`../architect/references/api-contracts.md`).
 3. Run the test and confirm it fails for the **exact intended reason**.
 4. Implement the smallest root-cause fix (`fix-root-causes`).
 5. Rerun and report concrete before/after output.
@@ -109,7 +113,7 @@ Vet all 7 questions:
 
 Inspired by StrongDM Software Factory scenario testing: prevent agents from gaming self-written tests ("Failure Mode #3: passes weak CI while functionally wrong").
 
-1. **Independence rule:** Run in a fresh verifier subagent or separate session that **did not author the implementation**. Read the holdout scenarios (`scenarios/<slice>.md` or external scenario store) plus the running app / `verify-<app>` harness / Digital Twin endpoints.
+1. **Independence rule:** Run in a fresh `ROLE: SCOUT` verifier subagent or separate session that **did not author the implementation** (zero main-repo writes). Read the holdout scenarios (`scenarios/<slice>.md` or external scenario store) plus the running app / `verify-<app>` harness / Digital Twin endpoints.
 2. **Execute real end-to-end trajectories:** Drive every scenario through the real user surface (UI via Playwright/CDP, CLI via PTY, or HTTP API), testing both happy paths and failure/abuse cases. Verify persisted side effects (DB, files, queues, twin state) and PSP taste/latency bars.
 3. **Compute empirical satisfaction:**
    - For deterministic scenarios: `passed / total` with exact failing trajectory evidence.
@@ -124,7 +128,7 @@ Use for complex state machines, checkout/billing flows, auth/permissions, multip
 
 1. **Isolate & seed:** Boot clean isolated app instances (`verify-<app>` or `cloud-dev-env`) with deterministic PRNG seeds and state-reset hooks (`env reset`).
 2. **Define hard invariants:** State what MUST never happen (no 5xx crashes, no double-charges, no orphaned locks, no cross-tenant reads, no console/hydration errors, no dead-end UI states).
-3. **Unleash headless QA workers:** Fan out parallel headless Playwright/API/fuzzing bots (`orchestrate` `SWARM` mode) running adversarial personas (rapid double-clicks, mid-flight reloads, malformed payloads, concurrent conflicting edits, boundary values).
+3. **Unleash headless QA scouts:** Fan out parallel headless Playwright/API/fuzzing `ROLE: SCOUT` bots (`orchestrate` Scout `SWARM` — zero main-repo writes) running adversarial personas (rapid double-clicks, mid-flight reloads, malformed payloads, concurrent conflicting edits, boundary values).
 4. **Minimize & replay (mandatory):** Drop noisy unrepeatable reports. Every reported defect MUST ship with a **minimal deterministic replay script** (exact seed + action sequence) proven to reproduce the failure on a clean instance, then shift left into a permanent regression or property test.
 
 ---
@@ -139,6 +143,18 @@ Stop choosing frontier models, prompts, or skills from public leaderboards. Meas
 
 ---
 
+## Mode 8: LOAD-TEST (Baseline, Ramp/Breakpoint, Spike & Soak Testing)
+
+Prove capacity, tail latency, connection-pool headroom, and leak stability before shipping high-traffic changes or stage transitions. Read [`references/load-testing.md`](references/load-testing.md) for drop-in `k6` and `Locust` blueprints.
+
+1. **Ground targets in `docs/system-context.md`:** Pull current avg/peak RPS, p50/p95/p99 latency budgets, error-rate ceilings, DB size, and worker/replica counts (plus live telemetry scripts when present). Never invent arbitrary RPS numbers.
+2. **Isolate strictly (zero accidental prod DDoS):** Run against an ephemeral `cloud-dev-env` or staging stack with third-party APIs routed to **Digital Twins** and realistic seeded data volumes (skewed/Zipfian keys, not an empty 10-row DB). Refuse production targets unless explicitly authorized with an automated kill switch.
+3. **Pick the matching profile & use open-loop traffic:** Run **Baseline** (1x peak, 30-90s PR smoke), **Ramp/Breakpoint** (1x -> 2x -> 5x peak), **Spike** (instant 5x-10x burst), or **Soak** (30-120m sustained load for memory/FD/pool leaks). Prefer **open-loop arrival rates** (`k6` `ramping-arrival-rate` / `constant-arrival-rate`) over closed-loop VU loops to prevent coordinated omission.
+4. **Monitor both sides & vet with Mode 4 (`BENCHMARK`):** Fail on hard `thresholds` (`p(95)`, `p(99)`, `http_req_failed`, `dropped_iterations == 0`), inspect both client saturation and server CPU/memory/event-loop/DB pool metrics, and confirm errors did not disguise themselves as throughput (`BENCHMARK` Q1 & Q4). Hand bottlenecks directly to `playbooks/performance.md`.
+
+---
+
 ## Bundled References
 
 - [`references/feature-map-example/`](references/feature-map-example/) — Canonical user-POV feature map template (`README.md`, `create-note.md`, `search.md`).
+- [`references/load-testing.md`](references/load-testing.md) — Open-loop load, spike, and soak testing guide with coordinated-omission guardrails and drop-in `k6` and `Locust` blueprints.

@@ -18,7 +18,7 @@ Usage:
     # Output JSON for machine consumption
     python3 code_review_checklist.py --file path/to/file.py --json
 
-The script applies language-aware checks derived from the senior-software-engineer skill:
+The script applies language-aware checks derived from the jstack implement and unslop skills:
   - Observability (logging, error handling)
   - Hardcoded configuration / secrets
   - TODO / FIXME markers without issue references (# and //)

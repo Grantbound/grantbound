@@ -39,10 +39,7 @@ Spend words on the decisions, not narration (<100 words for "what happened", ~30
 4. **Action items (decidable from the reply alone):** Group shared calls together, riskiest first. For each item include: the exact call, **your recommendation**, what changes for users, evidence behind your pick, explicit risk (even if low), and links. For option calls, list every option's gain and cost.
 
 ### Optional Sub-Mode: Video Catch-Up (`catch-up --video` / "as a video")
-When the operator asks for a video brief, run `CATCH-UP` logic and render a **short silent subtitled landscape MP4 slide deck** outside the repo (e.g., `/tmp/catch-up-<slug>.mp4`), followed by the opening line, 1 line of agent-owned work, and the text action items underneath:
-- Max 10 slides; mutate one consistent visual metaphor progressively (no bullet or table slides).
-- Burn a ~10-word bottom subtitle strip into each frame; hold ≥1 second per 3 *added* words.
-- **Self-verify:** Inspect rendered frames at chat size and confirm actual hold durations by frame-matching before handing over.
+When the operator asks for a video brief, follow [`references/video-catchup.md`](references/video-catchup.md) in full: render a **short silent subtitled landscape MP4 slide deck** outside the repo (e.g., `/tmp/catch-up-<slug>.mp4`), evolving one visual metaphor across ≤10 slides (zero bullet or table slides), burning a ~10-word bottom subtitle strip into every frame with hold ≥1s per 3 *added* words, and verifying rendered frames + frame-matched hold durations at chat size before embedding.
 
 ---
 
@@ -82,7 +79,8 @@ Write so a tired engineer or PM understands on the first read. Cut every word th
 
 ---
 
-## Bundled Scripts & Templates
+## Bundled Scripts, References & Templates
 
 - [`scripts/log.sh`](scripts/log.sh) — Append-only, spreadsheet-formula-safe TSV logger
 - [`references/decision-log-template.tsv`](references/decision-log-template.tsv) — Canonical 6-column TSV header
+- [`references/video-catchup.md`](references/video-catchup.md) — Full slide-craft, subtitle strip, reading-time hold math, and frame-verification spec for `CATCH-UP --video`

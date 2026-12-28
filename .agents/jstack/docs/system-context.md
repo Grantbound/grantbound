@@ -9,7 +9,7 @@
 | **Repository Type & Stage** | Portable Open Agent Skills & CLI Toolkit (no hosted production server) | Zero-dependency, ADE-agnostic skill stack |
 | **Active Consumers** | Local coding agents & ADE harnesses (Antigravity, Claude Code, Cursor, Codex, OpenCode, Gemini CLI, Windsurf) | All 7 ADEs via single flat `skills/` tree |
 | **Traffic / Load** | N/A (cloned or symlinked locally; CI runs on PR push via GitHub Actions) | Deterministic cold-start validation under 2s |
-| **Repo Footprint** | 22 skills (17 core + 5 domain), 20 playbooks, 30 principles, 3 plugin manifests | Prefer new modes in existing skills over new top-level skills |
+| **Repo Footprint** | 23 skills (18 core + 5 domain), 23 playbooks, 30 principles, 3 plugin manifests | Prefer new modes in existing skills over new top-level skills |
 | **Validation Latency Budget** | `< 2s` locally (`node scripts/validate-jstack.mjs`), `< 30s` on GitHub Actions | Zero external network calls or server setup required |
 | **Runtime Dependencies** | Node 22+, Python 3.10+ stdlib only for core scripts, Bash; optional Bun/TS for `watch-pr` & `formal-verification` | Keep `validate-jstack.mjs` and `gather_facts.py` zero-dependency |
 
@@ -26,7 +26,7 @@
 
 ## 3. Non-Negotiable Invariants
 
-- **Single flat `skills/` source of truth:** All 22 skills live under `skills/<name>/SKILL.md` with YAML `name:` matching the folder name; `plugin.json`, `.claude-plugin/plugin.json`, and `.cursor-plugin/plugin.json` must share identical version and pointers.
+- **Single flat `skills/` source of truth:** All 23 skills live under `skills/<name>/SKILL.md` with YAML `name:` matching the folder name; `plugin.json`, `.claude-plugin/plugin.json`, and `.cursor-plugin/plugin.json` must share identical version and pointers.
 - **Zero legacy/IDE leaks:** Zero `pstack`, `poteto`, or Cursor-only references inside `skills/` or `agents/` (enforced mechanically by `scripts/validate-jstack.mjs` §5).
 - **Zero broken internal links & clean scripts:** Every relative markdown link resolves, all Python/JS/Bash scripts parse cleanly, and zero `__pycache__` directories are committed.
 - **Cockpit & UI rules:** Zero em-dashes in `docs/factory-cockpit.html`, `design_audit.py --strict` passes, `css-audit.js` reports 0 issues, and valid inline JS compiles cleanly.

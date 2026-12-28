@@ -17,7 +17,7 @@
 ## Anti-Goals (What `jstack` Refuses to Become)
 
 1. **No ADE or model vendor lock-in.** Never hardcode editor-specific tool names, `.cursor/`-only paths, or fixed vendor model slugs into skills or playbooks.
-2. **No skill sprawl.** Do not split cohesive workflows into dozens of tiny overlapping skills. Prefer adding a sharp mode to an existing skill over adding a new top-level skill (keep total skills lean, ~20–22).
+2. **No skill sprawl.** Do not split cohesive workflows into dozens of tiny overlapping skills. Prefer adding a sharp mode to an existing skill over adding a new top-level skill (keep total skills lean, ~20–23).
 3. **No prose where a mechanical check works.** Never add a textual rule to `AGENTS.md` or a skill when `scripts/validate-jstack.mjs`, a strict type, a lint, or a test can reject the failure automatically.
 4. **No non-executing review theater.** Never add LLM-on-LLM code review loops that burn tokens without proving runtime behavior.
 5. **No shallow auto-generated boilerplate dashboards.** Never ship regex file-count HTML dumps or empty placeholder tables as "architecture visibility."
@@ -27,7 +27,8 @@
 ## `Even Over` Trade-Offs
 
 - **Deterministic & formal proof** *even over* persuasive prose or adversarial LLM review chatter.
-- **22 cohesive multi-mode skills in one flat `skills/` directory** *even over* 60 granular skills or per-ADE generated duplicate trees.
+- **23 cohesive multi-mode skills in one flat `skills/` directory** *even over* 60 granular skills or per-ADE generated duplicate trees.
+- **Main-agent context continuity & explicit Execution-DAG concurrency** *even over* default sub-agent delegation or uncontrolled agent swarms.
 - **Human mental-model ownership (2 AM Incident Rule)** *even over* raw PR merge velocity.
 - **Zero-server single-HTML prototypes & editorial briefs (`file://`)** *even over* hosted web dashboards requiring local dev servers or build pipelines.
 - **Plain, direct teammate prose** *even over* cutesy inside-joke jargon or corporate marketing fluff.

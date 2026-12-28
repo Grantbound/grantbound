@@ -7,7 +7,7 @@ Pick the matching track:
 ---
 
 ### Track A: Session Pickup (Take Over In-Flight Work)
-1. **Reconstruct ground truth first:** Read the prior agent's branch/commits (`git log`, `git status`), open PRs, `docs/specs/feature_list.json`, any `/tmp/<slug>-resume.md` note, `.audit/<slug>.tsv` decision trail, and local workspace transcript (bulk parsed in a subagent so raw logs stay out of main context).
+1. **Reconstruct ground truth first:** Read the prior agent's branch/commits (`git log`, `git status`), open PRs, `docs/specs/feature_list.json`, any `/tmp/<slug>-resume.md` note, `.audit/<slug>.tsv` decision trail, and local workspace transcript (bulk-parse noisy transcript logs in a `ROLE: SCOUT` subagent so raw logs stay out of main context).
 2. **Treat verified trail & commits as authoritative** — do not redo completed work. Re-verify inherited claims that lack executed proof.
 3. **Append a `start` row** to any existing `decisions.tsv` (`communicate` `TRAIL` mode) naming the prior unowned timestamp range and this session ID.
 4. Route remaining work directly to the matching playbook (`feature`, `bug-fix`, `pr-delivery`, `factory-run`).

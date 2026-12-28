@@ -10,7 +10,7 @@
 
 ## Delegation (2)
 
-6. **Guard the Context Window.** Route bulk exploration, log parsing, and fan-out work to isolated subagents; keep concise summaries and pointers in the main thread. Size vertical slices cleanly (~1–2K tokens per active spec) and set explicit file/turn budgets.
+6. **Guard the Context Window.** Treat agent concurrency like Python performance engineering: default to the **single-threaded main agent** reading target code directly (using `docs/code-map.md` + `docs/system-context.md`) and writing production code with hot context intact. Spawn depth-1 `SCOUT` subagents only to isolate noisy external docs, bulk logs/traces/transcripts, wide `file:line` pointer sweeps, disposable-CDE `ARENA` option bakeoffs, or high-risk independent verification (zero main-repo writes). Reserve parallel writing workers (Writer `SWARM`) strictly for explicit user opt-in on disjoint Execution-DAG lanes where wall-clock speedup beats cold-start and join overhead. Size vertical slices cleanly (~1–2K tokens per active spec).
 7. **Never Block on the Human.** Treat the human as an asynchronous supervisor. Proceed on reversible work (code, tests, notes, local prototypes), present the result, and let the human course-correct. Reserve confirmation for **Human Interrupt Gates** (Spec approval, Architecture/Test Plan for Type 1 doors, Final Merge/Release) and irreversible writes (force-push to shared branches, deploys, data deletion, external customer messages). Product direction comes from the human; execution should not stall on trivia.
 
 ## Meta (1)
