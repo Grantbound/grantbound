@@ -8,7 +8,7 @@
    - `TEACH` for progressive diagram-by-diagram understanding.
    - `BLAST-RADIUS` for non-grep-able breakage risks proved by running real code.
    - `RECALL` for rebuilding current-state context across recent sessions and shared records.
-2. For large read-only sweeps, delegate exploration to a read-only subagent so raw file dumps stay out of the main context window (`guard-the-context-window`).
+2. Read target repo code directly in the main agent (jumping straight to entry points via `docs/code-map.md`) so code context stays intact for downstream decisions. Spawn `ROLE: SCOUT` subagents only for noisy external docs/research, bulk log/trace/git-history extraction, or wide `file:line` pointer-finding sweeps (`guard-the-context-window` — zero repo writes).
 3. Label every non-direct claim explicitly (`measured`, `inferred`, or `unproven`) and cite exact `file:line`, commit SHAs, or PR/PDR IDs.
 4. Filter the final answer through `unslop` (`PROSE` mode).
 

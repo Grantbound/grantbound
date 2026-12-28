@@ -31,8 +31,20 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
       - name: Run jstack repository validator
         run: node scripts/validate-jstack.mjs
+
+      - name: Run watch-pr TypeScript typecheck & unit tests
+        working-directory: skills/jstack-mode/scripts
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test watch-pr
 
       - name: Run UI & CSS audits on factory cockpit
         run: |

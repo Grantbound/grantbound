@@ -3,7 +3,7 @@
 tech_debt_audit.py — Scan a codebase for technical debt indicators
 
 Scans a directory and produces a prioritized report of technical debt signals,
-using heuristics distilled from the senior-software-engineer skill.
+using heuristics distilled from the jstack implement and unslop skills.
 
 Usage:
     python3 tech_debt_audit.py --dir src/

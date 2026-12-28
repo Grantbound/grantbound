@@ -75,8 +75,8 @@ Read [`references/ui-slop.md`](references/ui-slop.md) and run `node scripts/css-
 Read [`references/code-slop.md`](references/code-slop.md) and run automated checks on touched files:
 ```bash
 node scripts/code-review.js --dir <path>
-python3 scripts/code_review_checklist.py <file-or-dir>
-python3 scripts/tech_debt_audit.py <dir>
+python3 scripts/code_review_checklist.py --dir <path>   # or --file <file> / --diff
+python3 scripts/tech_debt_audit.py --dir <path>
 ```
 
 Explicitly audit every AI-authored diff for the five high-severity agentic failure modes:
@@ -94,8 +94,8 @@ For each flagged item, output: Severity (`CRITICAL` / `MEDIUM` / `MINOR`), locat
 
 Scope defaults to the files named by the caller or the current branch diff against trunk (`main`).
 
-1. **Spawn read-only Comment Auditor:** Launch a fresh read-only subagent using the prompt in [`references/comment-auditor.md`](references/comment-auditor.md) fed strictly with the scoped diff/files.
-2. **Audit the auditor:** Reject any application-code edits, scope escapes, or wrong deletions. Verify any `"IMPORTANT"` / `"do not remove"` claim by tracing the symbol or running `investigate` (`WHY` mode). Check for missed lint/type suppressions (`@ts-ignore`, `eslint-disable`, `# noqa`). Allow at most 1 rerun on rejection.
+1. **Audit comments directly in the main agent (default):** Apply the rubric in [`references/comment-auditor.md`](references/comment-auditor.md) directly against the scoped diff so no unnecessary subagent is spawned for routine PRs. Only spawn a read-only `ROLE: SCOUT` comment auditor on large multi-file diffs (>500 changed lines) where fresh-context independence helps.
+2. **Verify every keep/rewrite call:** Verify any `"IMPORTANT"` / `"do not remove"` claim by tracing the symbol or running `investigate` (`WHY` mode). Check for missed lint/type suppressions (`@ts-ignore`, `eslint-disable`, `# noqa`).
 3. **Fix root causes, not comments:**
    - Apply trivial accepted comment deletions directly.
    - For any symbol flagged `REWRITE` (workaround comment masking a design flaw in *our* code), run `architect` (`MICRO`) if structural and implement the smallest root-cause reshape so the behavior is obvious without prose.

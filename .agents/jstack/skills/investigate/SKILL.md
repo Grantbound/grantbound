@@ -47,14 +47,14 @@ Answer from **the record, not just the current code**:
 
 ---
 
-## Mode 3: TEACH (Progressive Diagram-by-Diagram Explanation)
+## Mode 3: TEACH (Progressive Diagram-by-Diagram & Whiteboard Explanation)
 
-Help the reader genuinely understand a change or subsystem at their pace.
+Help the reader genuinely understand a change or subsystem at their pace. Read [`references/visual-teaching.md`](references/visual-teaching.md) for the full progressive teaching, spatial whiteboard image, and anti-theater prose protocol:
 
 1. Run **`HOW`** and **`WHY`** in parallel (preserving `WHY`'s confidence labels and gaps).
-2. Explain in plain spoken language: plain definition first → concrete mechanism → smallest complete mental model first → stop and let the reader steer what comes next (no quiz theater or filler framing like "TL;DR" / "key insight").
-3. **Progressive visuals rule:** For 3+ moving parts, do **not** dump one crowded all-at-once diagram. Build up progressively across small Mermaid diagrams (Diagram 1: A → B; Diagram 2: A → B → C; etc., max ~6 boxes per diagram).
-4. Filter through `unslop` prose rules (short active sentences, no AI tells, no jargon walls).
+2. Explain in plain spoken language: plain definition first → concrete mechanism → smallest complete mental model first → stop and let the reader steer what comes next (no quiz theater or filler framing).
+3. **Progressive & spatial visuals:** For 3+ moving parts, draw a progressive series of small Mermaid diagrams (building up one piece per diagram) and use marker-on-whiteboard generated images (`generate_image` when available) for spatial ideas like layout, overlap, scroll buffers, or before/after comparisons (or pair with `system-atlas` `VISUAL-EXPLAINER` for interactive clickable statecharts).
+4. Filter through `unslop` prose rules (short active sentences, no em-dashes, no AI tells).
 
 ---
 
@@ -98,3 +98,9 @@ Rebuild working context on a topic across recent local sessions and shared proje
    - **Threads** (tagged `[merged #N]`, `[open PR #N]`, `[in flight <branch>]`, `[spec <path>]`, `[blocked]`)
    - **Problems** (≤5 unresolved risks, blockers, or stale assumptions)
    - **Next move** (the single sharpest next action)
+
+---
+
+## Bundled References
+
+- [`references/visual-teaching.md`](references/visual-teaching.md) — Full progressive diagram-by-diagram teaching, spatial whiteboard image generation, and spoken prose craft for `TEACH` mode.

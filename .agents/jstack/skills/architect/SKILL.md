@@ -100,6 +100,8 @@ Load on demand when working on the matching concern:
 | [`references/security.md`](references/security.md) | Security-by-design, Zero Trust, ReBAC, supply chain, agentic threat modeling |
 | [`references/scaling.md`](references/scaling.md) | Database scaling ladder, caching hierarchy, Core Web Vitals, observability |
 | [`references/extensibility.md`](references/extensibility.md) | Plugin/WASM/MCP extension points, API versioning, additive schema evolution |
+| [`references/data-lifecycle.md`](references/data-lifecycle.md) | Schema ownership, zero-downtime expand-contract migrations, lock safety, throttled backfills, `EXPLAIN ANALYZE` forensics, PII/retention/anonymization |
+| [`references/api-contracts.md`](references/api-contracts.md) | Schema-first OpenAPI/Protobuf/GraphQL/webhook contracts, breaking-change CI diffing (`oasdiff`/`buf`), `Deprecation`/`Sunset` policy, contract testing |
 | [`references/anti-patterns.md`](references/anti-patterns.md) | 20 expensive architectural mistakes and fixes |
 | [`references/anti-patterns-deep-dive.md`](references/anti-patterns-deep-dive.md) | Engineering anti-patterns (Big Rewrite, Premature Abstraction, Tight Coupling, YAGNI) with remediations |
 | [`references/system-design-checklist.md`](references/system-design-checklist.md) | Pre-design, pre-ship, and operational readiness checklists (Strangler Fig, Dual-Write, Canary/Blue-Green) |

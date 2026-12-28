@@ -12,9 +12,9 @@ description: >-
   SCAFFOLD (pure domain core, inward boundary dependencies, strict table
   ownership, health endpoints, feature flags, custom linters). Includes
   on-demand references for concurrency/locking/performance, Python asyncio and
-  FastAPI, and creating custom linters (Ruff, Python AST, ast-grep, ESLint, SQL).
-  Use whenever writing, fixing, optimizing, refactoring, migrating, or
-  scaffolding production code.
+  FastAPI, TypeScript constructive typing, and creating custom linters (Ruff,
+  Python AST, ast-grep, ESLint, SQL). Use whenever writing, fixing, optimizing,
+  refactoring, migrating, or scaffolding production code.
 ---
 
 # Senior Software Implementation (`implement`)
@@ -53,14 +53,14 @@ Turn an approved design (`architect`), spec (`spec-prd`), or reproduced bug into
 3. **Enforce Boundary and Type Discipline (Language-Agnostic):**
    - Validate and parse untrusted inputs (HTTP, CLI, env, webhooks, external APIs, DB rows) once at the boundary into validated domain types or branded primitives.
    - Keep core business logic in pure domain functions that test without booting servers or databases.
-   - Handle variants/unions exhaustively and derive types from authoritative schemas (OpenAPI, SQL, JSON Schema, Protobuf) rather than hand-rolling parallel definitions.
+   - Handle variants/unions exhaustively and derive types from authoritative schemas (OpenAPI, SQL, JSON Schema, Protobuf) rather than hand-rolling parallel definitions (`../architect/references/api-contracts.md`). For `.ts`/`.tsx` codebases, load [`references/typescript-patterns.md`](references/typescript-patterns.md) (constructive types, branded types, `satisfies` over `as`, verifying type guards, `never` exhaustiveness).
 4. **Ship Defensive Defaults, Concurrency Safety, and Observability by Default:**
    - Put explicit timeouts on every network, DB, and subprocess call.
    - Use idempotency keys on every write or side effect that may be retried (payments, webhooks, emails, jobs).
    - Separate mutable state before locking; enforce consistent lock ordering, never hold a mutex across I/O or `await`, eliminate TOCTOU races with atomic DB updates (`CAS` / `FOR UPDATE SKIP LOCKED`), and never rely on in-process locks across multi-worker or multi-replica deployments (see [`references/concurrency-and-performance.md`](references/concurrency-and-performance.md)).
    - For Python `async`/`asyncio` and FastAPI services, load [`references/python-async-fastapi.md`](references/python-async-fastapi.md) before coding (event-loop blocking, `TaskGroup`/`Semaphore`/`CancelledError`, `lifespan`, `AsyncSession`, multi-worker safety).
    - Fail closed on errors: propagate typed errors and return clear status codes. Never swallow exceptions in silent `try/catch` blocks or return hardcoded mock/fallback data in production code.
-   - Emit structured JSON logs carrying request/trace IDs and OpenTelemetry (OTel) hooks so an operator can answer "is this healthy?" without SSHing into a host.
+   - Wire production observability via [`../operate/SKILL.md`](../operate/SKILL.md) (`INSTRUMENT` mode): structured JSON logs with `request_id`/`trace_id`/`release` (`GIT_SHA`), OpenTelemetry hooks, error-tracking capture (Sentry, CloudWatch, GCP Cloud Logging, Datadog) with mandatory PII scrubbing, and SLO alert hooks so an operator can diagnose issues without SSHing into a host.
 5. **Run pre-review quality checks and lock down repeated mistakes:** Run `unslop` (`CODE` + `NO-COMMENTS`), prove behavior on the real surface (`verify`), and encode recurring bugs as permanent linters via [`references/custom-linters.md`](references/custom-linters.md) + `compound`.
 
 ---
@@ -83,10 +83,10 @@ Preserve observable behavior strictly while lowering reader load and structural 
 
 1. **Pin observable behavior first.** Capture a characterization test or behavioral equivalence check against real inputs and outputs before moving code (lint and typecheck alone are never enough).
 2. **Subtract before adding.** Delete dead code, unused feature flags, redundant checks, and single-caller pass-through wrappers before introducing new structure.
-3. **Migrate callers and delete legacy APIs in one wave.** Unless an external contract requires a deprecation window, update every internal caller and delete the legacy API plus tests that only guarded old internals in the same PR.
+3. **Migrate callers and delete legacy APIs in one wave.** Unless an external contract requires a deprecation window (`../architect/references/api-contracts.md`), update every internal caller and delete the legacy API plus tests that only guarded old internals in the same PR.
 4. **Use incremental migration patterns for legacy systems and live data:**
    - **Legacy replacement:** Use **Strangler Fig** (route new traffic through a thin seam to the new implementation and shrink the legacy path incrementally). Never attempt a Big Bang rewrite.
-   - **Live schema/storage changes:** Use **Dual-Write Migration** (expand schema -> dual-write -> backfill and validate -> switch reads -> stop old writes -> contract/clean up) so every step has a clean rollback path. Use soft deletes + audit logs for data that may need recovery.
+   - **Live schema/storage changes:** Follow [`../architect/references/data-lifecycle.md`](../architect/references/data-lifecycle.md) and `../jstack-mode/playbooks/db-migration.md` (**Dual-Write / Expand-Contract** with `lock_timeout`, `CREATE INDEX CONCURRENTLY`, throttled backfills, and N-1 rollback safety). Use soft deletes + audit logs for data that may need recovery.
 5. **Verify lower complexity.** Confirm the Step 1 equivalence harness passes and trace depth actually dropped. If the refactor added indirection without reducing reader load, revert it.
 
 ---
@@ -102,7 +102,7 @@ Use when starting a new service, package, or major vertical module after `archit
 2. **Wire operational readiness and mechanical linters on day one:**
    - Health endpoints (`/health` liveness and `/ready` dependency readiness)
    - Externalized configuration validated at startup (fail fast on missing required env vars) plus `.env.example`
-   - Structured logging + trace context propagation
+   - Structured logging, OTel trace propagation, and error-tracking/PII scrubbing (`../operate/SKILL.md` `INSTRUMENT` mode)
    - Local reproducible dev/test entry point (`Makefile`, package scripts, or `cloud-dev-env` `env-ctl`)
    - Fast unified lint/format gate (`ruff` with `ASYNC`/`BLE`/`S` for Python, `biome` or strict ESLint/TS for JS/TS, native formatter/linter for Go/Rust) plus repo-specific AST rules from [`references/custom-linters.md`](references/custom-linters.md)
 3. **Keep infrastructure boring and reversible.** Default to a modular monolith + PostgreSQL until proven scaling or team boundaries justify extracting a service. Place Type 1 architectural choices in an ADR (`../architect/scripts/generate_adr.py`).
@@ -119,4 +119,5 @@ Load on demand when implementing matching patterns:
 | [`references/tdd-and-testing.md`](references/tdd-and-testing.md) | Failing-test-first TDD protocol, behavior-first testing pyramid, property-based & mutation testing, anti-gamed-test guardrails |
 | [`references/concurrency-and-performance.md`](references/concurrency-and-performance.md) | Mutex/locking safety, deadlock prevention, TOCTOU/CAS/DB row locks, distributed fencing tokens, backpressure, graceful shutdown, and hot-path performance |
 | [`references/python-async-fastapi.md`](references/python-async-fastapi.md) | Writing Python `async`/`asyncio` or FastAPI code (event-loop blocking, `TaskGroup`/`Semaphore`/`CancelledError`, `lifespan`, `AsyncSession`, `httpx.AsyncClient`, multi-worker Uvicorn) |
+| [`references/typescript-patterns.md`](references/typescript-patterns.md) | Writing or refactoring `.ts`/`.tsx` code (constructive types, branded types, discriminated unions, schemas before hand-rolled guards, `satisfies` over `as`, `never` exhaustiveness) |
 | [`references/custom-linters.md`](references/custom-linters.md) | Creating custom mechanical linters (`ruff` `ASYNC`, Python `ast` concurrency checks, `ast-grep` YAML rules, ESLint, SQL migration checks) and wiring them into CI |

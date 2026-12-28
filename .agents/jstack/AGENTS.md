@@ -6,8 +6,8 @@ Read [`PSP.md`](PSP.md), [`docs/system-context.md`](docs/system-context.md), and
 
 - `docs/system-context.md` — Concise runtime profile, execution surfaces, and non-negotiable invariants for agents.
 - `docs/code-map.md` — Auto-generated module, entry-point, symbol, and dependency map (never hand-edit; regenerate with `gather_facts.py --mode codemap`).
-- `skills/jstack-mode/` — Front-door router (`SKILL.md`), subagent rules (`worker.md`), 30 principles (`principles/`), 20 playbooks (`playbooks/`), `scripts/watch-pr/`, `scripts/worktree-audit.sh`.
-- `skills/<skill>/` — 22 total ADE-agnostic Open Agent Skills (17 core factory + 5 domain specialists).
+- `skills/jstack-mode/` — Front-door router (`SKILL.md`), two-role subagent contract (`worker.md`), 30 principles (`principles/`), 23 playbooks (`playbooks/`), `scripts/watch-pr/`, `scripts/worktree-audit.sh`.
+- `skills/<skill>/` — 23 total ADE-agnostic Open Agent Skills (18 core factory + 5 domain specialists).
 - `agents/jstack-agent.md` — Portable delegate subagent contract.
 - `docs/harness/README.md` — Capability mapping across 7 ADEs.
 - `docs/factory-cockpit.html` — Agent-authored editorial Architecture & Factory Brief (update only on meaningful architectural, functional, or guardrail PRs).

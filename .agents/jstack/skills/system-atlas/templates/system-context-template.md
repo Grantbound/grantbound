@@ -12,6 +12,8 @@
 | **Traffic (Avg / Peak RPS)** | `<e.g. 2 avg / 25 peak RPS>` | `<e.g. 200 peak RPS>` |
 | **Primary Data Size** | `<e.g. 4 GB Postgres, 12M rows>` | `<e.g. 50 GB>` |
 | **Latency Budget (p50 / p95 / p99)** | `<e.g. 40ms / 200ms / 500ms>` | `<target>` |
+| **Availability SLO & Error Budget** | `<e.g. 99.9% / 30d (43.2m budget)>` | `<target>` |
+| **Telemetry & Error Providers** | `<e.g. OTel + Sentry + CloudWatch / GCP Cloud Logging>` | `<target>` |
 | **Monthly Infra & AI Budget** | `<e.g. $150/mo infra, $100/mo AI>` | `<target>` |
 <!-- PROD-STATS:END -->
 
@@ -37,13 +39,14 @@ List what actually runs in production (including worker and replica counts so lo
 - **Idempotency & money safety:** `<e.g. All payment and webhook endpoints require an Idempotency-Key persisted in the same ACID transaction.>`
 - **Zero-downtime deploy constraint:** `<e.g. Schema changes must be expand-contract / dual-write safe; CREATE INDEX must use CONCURRENTLY.>`
 
-## 4. Live Telemetry & Prod Stats Scripts (Optional)
+## 4. Live Telemetry, Incident Polling & Prod Stats Scripts (Optional)
 
-If this repo has production observability or a read-only replica, register reusable read-only CLI scripts here (built with `task-as-code`) so agents can pull live load, p95/p99, error rates, replica counts, and table sizes on demand:
+If this repo has production observability (Sentry, CloudWatch, GCP Cloud Logging, Datadog) or a read-only replica, register reusable read-only CLI scripts here (built with `task-as-code` + `operate` `MONITOR` mode) so agents can pull live load, p95/p99, error spikes, replica counts, and table sizes on demand:
 
-| Command | Returns (Aggregate-Only) | Auth / Source |
+| Command | Returns (Aggregate-Only / Redacted) | Auth / Source |
 |---|---|---|
 | `<e.g. python3 -B scripts/fetch_prod_stats.py --window 7d>` | DAU/MAU, avg/peak RPS, p50/p95/p99, 5xx rate, active replicas | Ambient OIDC / `gcloud` / metrics API env var |
+| `<e.g. python3 -B scripts/poll_telemetry.py --errors --since 24h>` | Top unresolved Sentry/CloudWatch/GCP error fingerprints & release SHAs for Incident Reports | Read-only provider token / ambient CLI auth |
 | `<e.g. python3 -B scripts/fetch_prod_stats.py --db-sizes>` | Top table row estimates (`pg_stat_user_tables`) & GB sizes | Read-only replica env var |
 | `<e.g. python3 -B scripts/fetch_prod_stats.py --update docs/system-context.md>` | Refreshes only the `PROD-STATS` table above atomically | Run on a cadence (e.g. weekly), not on every feature PR |
 
