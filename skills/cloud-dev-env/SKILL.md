@@ -25,7 +25,7 @@ This skill guides you to design, scaffold, harden, and operate **ephemeral, clou
 1. **`DESIGN`** — Choose compute isolation (VM/microVM + one-time VPC vs. container/pod), cloud provider adapter, Digital Twin stubs, egress policy, and agent dispatch model.
 2. **`SCAFFOLD`** — Generate a cloud-agnostic Terraform/OpenTofu CDE workspace module + bootstrap scripts + `env` supervisor CLI + SSH/CLI agent dispatch script using [`scripts/scaffold_cde.py`](scripts/scaffold_cde.py).
 3. **`HARDEN & AUDIT`** — Verify zero secrets in Terraform state, OIDC short-lived identity, default-deny egress allowlists, zero production network reachability, and TTL auto-destroy (pair with `security-auditor`).
-4. **`DISPATCH & LIFECYCLE`** — Provision an ephemeral environment per task/PR, dispatch any coding agent over SSH/CLI, collect verification evidence (logs, screenshots, Playwright/CDP artifacts), and tear down cleanly.
+4. **`DISPATCH & LIFECYCLE`** — Provision an ephemeral environment per task/PR, dispatch any coding agent over SSH/CLI, collect verification evidence (logs, screenshots, Playwright/CDP artifacts, or isolated `verify` `LOAD-TEST` runs against Digital Twins), and tear down cleanly.
 
 ---
 

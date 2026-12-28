@@ -4,7 +4,7 @@
 
 1. **Freeze the screenshot baseline first (blocking prereq):** Capture deterministic reference screenshots across all target viewports, themes, and states (`default`, `hover`, `focus`, `empty`, `error`, `loading`) with fixed fonts, viewport sizes, and seed data. Lock the baseline — never edit baseline images to make diffs pass.
 2. **Migrate shared primitives first:** Port typography, spacing, OKLCH/CSS tokens, and base components before leaf screens (`foundational-thinking`). Run `ux-design/scripts/design_audit.py` to confirm WCAG 2.2 AA and zero AI-slop regressions.
-3. **Fan out leaf components in isolated worktrees:** For large migrations, partition disjoint components across parallel workers (`orchestrate` `SWARM` mode).
+3. **Migrate leaf components (Serial by default; Writer `SWARM` only on explicit opt-in):** Migrate components directly in the main agent while keeping shared primitive context hot. Only partition disjoint leaf components across Writer `SWARM` (`ROLE: SLICE-OWNER`) workers if the operator explicitly approves parallel lanes on a large migration DAG.
 4. **Iterate to zero diff:** For each component, render and compute pixel diff against the frozen baseline until `pixel-diff == 0` (or within an explicitly pre-registered subpixel font-rendering tolerance). Never silence mismatches with loose thresholds.
 5. **Clean & ship:** Remove temporary diff scratch files (preserving proof screenshots for PR review), run `unslop`, and run `playbooks/opening-a-pr.md`.
 

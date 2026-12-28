@@ -287,7 +287,7 @@ def gather_repo_facts(repo: Path, max_modules: int, skip_ephemeral: bool = False
             factory_artifacts["verify_harnesses"].append(rel_str)
         if ext in {".tf", ".tofu"} or "infra/cde/" in rel_str:
             factory_artifacts["cde_iac"].append(rel_str)
-        if ext in {".tla", ".lean", ".coq"}:
+        if ext in {".tla", ".lean", ".coq"} and "/test/" not in rel_str and "/tests/" not in rel_str:
             factory_artifacts["formal"].append(rel_str)
         if ext == ".tsv" and ("audit" in rel_str or "decision" in rel_str):
             factory_artifacts["trails"].append(rel_str)
@@ -337,9 +337,12 @@ def gather_repo_facts(repo: Path, max_modules: int, skip_ephemeral: bool = False
                     m["key_symbols"].append(sym)
 
         if is_code and rel.name not in {"gather_facts.py", "validate-jstack.mjs"}:
+            is_type_test = rel.name.endswith((".compile.ts", ".test-d.ts"))
             for idx, ln in enumerate(lines, 1):
                 match = SUPPRESSION_RE.search(ln)
                 if match:
+                    if is_type_test and match.group(1).lower() == "@ts-expect-error":
+                        continue
                     m["suppressions"] += 1
                     if len(suppressions) < 60:
                         suppressions.append({"file": rel_str, "line": idx, "token": match.group(1), "snippet": ln.strip()[:120]})

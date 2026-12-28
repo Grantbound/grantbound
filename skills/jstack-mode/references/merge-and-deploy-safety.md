@@ -104,3 +104,11 @@ Encode these rules mechanically in your repo validator or CI linter (`skills/imp
 1. Every deploy workflow (`.github/workflows/*deploy*.yml`) must declare `concurrency:` with `cancel-in-progress: false` and trigger only on `main`, release tags, or gated `workflow_dispatch`.
 2. Zero occurrences of `-lock=false` (Terraform/OpenTofu), `--set-env-vars` (when replacing shared service vars), or `git push --force` (without `--force-with-lease`) in repo scripts and workflows.
 3. Every deploy step records the deployed `GITHUB_SHA` in platform metadata/labels and checks `git merge-base --is-ancestor` before mutating production.
+
+---
+
+## 4. Progressive Delivery, Supply-Chain Integrity & Post-Deploy Watch
+
+1. **Staged rollout & automatic rollback:** For customer-facing services, shift traffic incrementally (`5%` canary -> `25%` -> `100%`) and roll back automatically to the previous immutable digest if 5xx exceeds `2x` baseline, `p95`/`p99` breaches SLO, or a new unhandled exception fingerprint spikes (see `../../operate/references/slos-and-progressive-delivery.md`).
+2. **Supply-chain provenance (CI-only releases):** Publish packages/containers strictly from CI using OIDC Trusted Publishing, attach a CycloneDX/SPDX SBOM, and sign artifacts with SLSA build provenance / Sigstore (`playbooks/release.md`).
+3. **Post-deploy telemetry watch:** Immediately after promoting a release, run `../../operate/SKILL.md` (`MONITOR` mode) against active error and latency providers (Sentry, CloudWatch, GCP Cloud Logging, Datadog) tagged by `release=$GITHUB_SHA`. If an anomaly persists, route directly to `playbooks/incident-response.md`.

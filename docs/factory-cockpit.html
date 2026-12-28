@@ -259,7 +259,7 @@ th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 8h7M8 4.5v7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       jshearin01/jstack
     </span>
-    <span class="pill info">PR #11 · Shift-Left Gates &amp; 0 Bypasses</span>
+    <span class="pill info">PR #13 · Visual Explainer &amp; Full Refs</span>
     <span class="pill good">Strategy: Aligned</span>
     <span class="pill good">CI: validate PASS</span>
     <span class="pill good desktop-only">0 real linter bypasses</span>
@@ -285,21 +285,21 @@ th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color
   <section class="v3-deck" aria-label="Latest Pull Request Summary">
     <div class="v3-deck-top">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
-        <span class="pill info">Latest PR #11</span>
-        <strong>Automate All 3 Shift-Left Gates, Eliminate Last Real Bypass &amp; Lock Codemap Freshness in CI</strong>
+        <span class="pill info">Latest PR #13</span>
+        <strong>Add Interactive Visual Explainer (with <code>statechart</code>) &amp; Restore Full TS, Video, Teach &amp; Comment-Auditor Refs</strong>
         <span class="pill good">Strategy Aligned</span>
-        <button type="button" class="tip-btn" data-tip-title="Product Strategy Alignment" data-tip="Checked against PSP.md: converted all 3 queued review findings into mechanical checks in validate-jstack.mjs and GitHub Actions CI, dropping real linter bypasses across the entire repo to 0." aria-label="Explain Product Strategy Alignment">?</button>
+        <button type="button" class="tip-btn" data-tip-title="Product Strategy Alignment" data-tip="Checked against PSP.md: kept skills lean at 22 total by adding Mode 4 (VISUAL-EXPLAINER) + 5 deep on-demand references across system-atlas, implement, communicate, investigate, and unslop instead of adding new top-level skills." aria-label="Explain Product Strategy Alignment">?</button>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button type="button" id="v3-toggle-deck" style="min-height:30px;font-size:12px" aria-expanded="true">Details ▴</button>
-        <button type="button" id="v3-jump-arch" style="min-height:30px;font-size:12px">Architecture (PR #11) →</button>
+        <button type="button" id="v3-jump-arch" style="min-height:30px;font-size:12px">Architecture (PR #13) →</button>
         <button type="button" id="v3-jump-proto" style="min-height:30px;font-size:12px">Mockups</button>
       </div>
     </div>
     <div class="v3-deck-grid" id="v3-deck-grid">
-      <div><strong>Modules Changed:</strong> <code>scripts/validate-jstack.mjs</code>, <code>component_scaffold.py</code>, <code>.github/workflows/validate.yml</code>, <code>AGENTS.md</code></div>
-      <div><strong>Checks Verified:</strong> <code>validate-jstack.mjs</code> (0 real bypasses + em-dash gate), UI/CSS CI audits, codemap diff gate</div>
-      <div><strong>Repo Footprint:</strong> 677 tracked files, 22 skills (17 core + 5 domain), 3 synced plugin manifests</div>
+      <div><strong>Modules Changed:</strong> <code>system-atlas</code> (+visual-explainer), <code>implement</code> (+ts), <code>communicate</code> (+video), <code>investigate</code> (+teach), <code>unslop</code></div>
+      <div><strong>Checks Verified:</strong> <code>validate-jstack.mjs</code> (0 real bypasses), UI/CSS CI audits, <code>docs/code-map.md</code> diff gate</div>
+      <div><strong>Repo Footprint:</strong> 682 tracked files, 22 skills (17 core + 5 domain), 3 synced plugin manifests</div>
       <div><strong>Next Checks to Automate:</strong> 2 fresh shift-left candidates queued</div>
     </div>
   </section>
@@ -322,8 +322,8 @@ th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color
 </div>
 
 <script>
-const STORAGE_KEY = "jstack-brief:jshearin01-jstack:v8";
-const LATEST_PR = "PR #11";
+const STORAGE_KEY = "jstack-brief:jshearin01-jstack:v10";
+const LATEST_PR = "PR #13";
 
 const TABS = [
   { id: "status", label: "Factory Status", short: "Status", icon: "◎", badge: LATEST_PR },
@@ -342,9 +342,9 @@ const PLANES = [
 ];
 
 const SUBSYSTEMS = [
-  { id: "jstack-mode", label: "jstack-mode", infra: "browser", runtime: "ADE Host · 20 Playbooks", plane: "p-ade", role: "Front-door router (SKILL.md), 30 principles, 20 playbooks, and subagent contract guiding every task.", entry: "skills/jstack-mode/SKILL.md", scripts: ["SKILL.md", "merge-and-deploy-safety.md", "pr-delivery.md", "AGENTS.md"], children: [
-    { name: "Task Classifier", runtime: "SKILL.md Router" },
-    { name: "Playbook Runner", runtime: "20 Playbooks" },
+  { id: "jstack-mode", label: "jstack-mode", infra: "browser", runtime: "ADE Host · 20 Playbooks", plane: "p-ade", touched: true, diff: "PR #13 updated opening-a-pr.md and jstack-mode/SKILL.md so every PR generating or updating a Factory Cockpit includes an Interactive Visual Explainer backed by formal-verification scripts/statechart.", role: "Front-door router (SKILL.md), 30 principles, 20 playbooks, and subagent contract guiding every task.", entry: "skills/jstack-mode/SKILL.md", scripts: ["SKILL.md", "opening-a-pr.md", "merge-and-deploy-safety.md", "AGENTS.md"], children: [
+    { name: "Task Classifier", runtime: "SKILL.md Router", touched: true, diff: "PR #13 added Interactive Visual Explainers (with statechart) to the system-atlas automatic trigger." },
+    { name: "Playbook Runner", runtime: "20 Playbooks", touched: true, diff: "PR #13 updated opening-a-pr.md Step 4 to require VISUAL-EXPLAINER + statechart integration whenever a PR updates docs/factory-cockpit.html or .audit/pr-<slug>-review.html." },
     { name: "Merge & Deploy Safety", runtime: "merge-and-deploy-safety.md" }
   ]},
   { id: "product-strategy", label: "product-strategy", infra: "browser", runtime: "ADE Host · PSP & PRDs", plane: "p-ade", role: "Product Strategy Philosophy (PSP.md), interactive spec interviews (spec-prd), and UX prototype rules.", entry: "PSP.md", scripts: ["PSP.md", "product-strategy-philosophy/SKILL.md", "spec-prd/SKILL.md"], children: [
@@ -352,30 +352,30 @@ const SUBSYSTEMS = [
     { name: "Spec Interview", runtime: "spec-prd" },
     { name: "3-Variant Mockup Gate", runtime: "prototype.md" }
   ]},
-  { id: "implement", label: "implement", infra: "browser", runtime: "ADE Host · 4 Modes + 5 Refs", plane: "p-ade", role: "Senior engineering implementation skill bridging architect (design) and verify/unslop (proof) for writing resilient, 2 AM readable code.", entry: "skills/implement/SKILL.md", scripts: ["SKILL.md", "concurrency-and-performance.md", "python-async-fastapi.md", "custom-linters.md"], children: [
-    { name: "Context & Discipline", runtime: "implement + architect" },
-    { name: "Concurrency & Async", runtime: "concurrency + fastapi refs" },
+  { id: "implement", label: "implement", infra: "browser", runtime: "ADE Host · 4 Modes + 6 Refs", plane: "p-ade", touched: true, diff: "PR #13 restored TypeScript constructive typing best practices as skills/implement/references/typescript-patterns.md (branded types, NonEmpty<T>, satisfies over as, schemas before hand-rolled guards, never exhaustiveness).", role: "Senior engineering implementation skill bridging architect (design) and verify/unslop (proof) for writing resilient, 2 AM readable code.", entry: "skills/implement/SKILL.md", scripts: ["SKILL.md", "typescript-patterns.md", "python-async-fastapi.md", "custom-linters.md"], children: [
+    { name: "TypeScript & Python", runtime: "typescript + fastapi refs", touched: true, diff: "PR #13 added skills/implement/references/typescript-patterns.md restoring full constructive typing patterns alongside python-async-fastapi.md." },
+    { name: "Concurrency & Async", runtime: "concurrency-and-performance.md" },
     { name: "Custom Linters Guide", runtime: "custom-linters.md" }
   ]},
-  { id: "validate-jstack", label: "validate-jstack", infra: "container", runtime: "Node 22 CLI · 6 Gates", plane: "p-cli", touched: true, diff: "PR #11 added cockpit em-dash rejection (U+2014) in Section 4 and a zero-real-linter-bypass gate across bundled skills/ code in Section 6.", role: "Deterministic repository validator checking skill frontmatter, 3 synced manifests, internal links, cockpit em-dashes, zero vendor leaks, zero real linter bypasses, and inline JS parsing.", entry: "scripts/validate-jstack.mjs", scripts: ["validate-jstack.mjs"], children: [
+  { id: "validate-jstack", label: "validate-jstack", infra: "container", runtime: "Node 22 CLI · 6 Gates", plane: "p-cli", role: "Deterministic repository validator checking skill frontmatter, 3 synced manifests, internal links, cockpit em-dashes, zero vendor leaks, zero real linter bypasses, and inline JS parsing.", entry: "scripts/validate-jstack.mjs", scripts: ["validate-jstack.mjs"], children: [
     { name: "Skill & Manifest Check", runtime: "Sections 1-2" },
-    { name: "Link & Cockpit Check", runtime: "Sections 3-4", touched: true, diff: "PR #11 added automatic U+2014 em-dash rejection on docs/factory-cockpit.html inside validate-jstack.mjs." },
-    { name: "Leak, Bypass & Syntax", runtime: "Sections 5-6", touched: true, diff: "PR #11 added a zero-real-linter-bypass gate rejecting # type: ignore, # noqa, eslint-disable, and @ts-ignore across skills/ scripts." }
+    { name: "Link & Cockpit Check", runtime: "Sections 3-4" },
+    { name: "Leak, Bypass & Syntax", runtime: "Sections 5-6" }
   ]},
-  { id: "system-atlas", label: "system-atlas", infra: "container", runtime: "Python 3 + Context + Brief", plane: "p-cli", touched: true, diff: "PR #11 updated docs/code-map.md (now showing 0 real bypasses) and docs/factory-cockpit.html to reflect all 3 automated shift-left gates.", role: "Collects grounded repo metrics, generates deterministic Markdown Code Maps (gather_facts.py --mode codemap), templates docs/system-context.md, and powers docs/factory-cockpit.html.", entry: "skills/system-atlas/SKILL.md", scripts: ["gather_facts.py", "system-context-template.md", "docs/code-map.md", "docs/factory-cockpit.html"], children: [
-    { name: "Fact & Code Map CLI", runtime: "gather_facts.py", touched: true, diff: "PR #11 verified docs/code-map.md drops from 5 to 4 total bypasses (0 real bypasses; only 4 intentional @ts-expect-error proofs remain)." },
-    { name: "System Context Template", runtime: "system-context-template.md" },
-    { name: "Factory Cockpit", runtime: "docs/factory-cockpit.html", touched: true, diff: "PR #11 updated docs/factory-cockpit.html with 0 real bypasses, 15 automated checks, and automated status on all 3 shift-left recs." }
+  { id: "system-atlas", label: "system-atlas", infra: "container", runtime: "Python 3 + Visual Explainer", plane: "p-cli", touched: true, diff: "PR #13 added Mode 4 (VISUAL-EXPLAINER) + references/visual-explainer.md wiring formal-verification scripts/statechart + clickable PR flow explainers into every PR generating a Factory Cockpit.", role: "Collects grounded repo metrics, generates deterministic Markdown Code Maps, templates docs/system-context.md, and powers docs/factory-cockpit.html + interactive statechart explainers.", entry: "skills/system-atlas/SKILL.md", scripts: ["gather_facts.py", "visual-explainer.md", "docs/code-map.md", "docs/factory-cockpit.html"], children: [
+    { name: "Fact & Code Map CLI", runtime: "gather_facts.py", touched: true, diff: "PR #13 regenerated docs/code-map.md (682 files) capturing new system-atlas -> formal-verification / investigate edges." },
+    { name: "Visual Explainer & Statechart", runtime: "visual-explainer.md", touched: true, diff: "PR #13 added Mode 4 (VISUAL-EXPLAINER) integrating formal-verification scripts/statechart + Pele SVGs and clickable step-through statecharts for every cockpit PR." },
+    { name: "Factory Cockpit", runtime: "docs/factory-cockpit.html", touched: true, diff: "PR #13 updated docs/factory-cockpit.html with PR #13 changes and statechart architecture wiring." }
   ]},
-  { id: "formal-verification", label: "formal-verification", infra: "container", runtime: "TypeScript + TLA+ / Lean4", plane: "p-cli", role: "Automated model checking pipeline compiling state machines and running TLC/Lean4 proofs across 80 TypeScript files.", entry: "skills/formal-verification/scripts/run.ts", scripts: ["run.ts", "pipeline.ts", "statechart.ts"], children: [
+  { id: "formal-verification", label: "formal-verification", infra: "container", runtime: "TypeScript + TLA+ / Lean4", plane: "p-cli", touched: true, diff: "PR #13 wired formal-verification Mode 3 (VISUALIZE / scripts/statechart + Pele SVG renderer) directly into system-atlas VISUAL-EXPLAINER and investigate visual-teaching.md.", role: "Automated model checking pipeline compiling state machines and running TLC/Lean4 proofs + statechart SVG rendering across 80 TypeScript files.", entry: "skills/formal-verification/scripts/run.ts", scripts: ["statechart", "statechart.ts", "render.md"], children: [
     { name: "Frontend Parsers", runtime: "frontends/*.ts" },
     { name: "IR & Worker Pool", runtime: "pipeline.ts / worker.ts" },
-    { name: "TLC & Lean4 Backends", runtime: "backends/*.ts" }
+    { name: "Statechart & Pele SVG", runtime: "scripts/statechart", touched: true, diff: "PR #13 integrated scripts/statechart and references/render.md into system-atlas Mode 4 (VISUAL-EXPLAINER) for PRs touching formal specs or state machines." }
   ]},
-  { id: "ux-unslop-audits", label: "ux-unslop-audits", infra: "container", runtime: "Python 3 + Node Audits", plane: "p-cli", touched: true, diff: "PR #11 replaced sys.path + import token_generator # type: ignore in component_scaffold.py with stdlib importlib.util, eliminating the repo's last real linter bypass.", role: "Automated UI quality grader (design_audit.py --strict), anti-AI-slop CSS checker (css-audit.js), and clean component scaffolder.", entry: "skills/ux-design/scripts/design_audit.py", scripts: ["design_audit.py", "css-audit.js", "component_scaffold.py"], children: [
+  { id: "ux-unslop-audits", label: "ux-unslop-audits", infra: "container", runtime: "Python 3 + Node Audits", plane: "p-cli", touched: true, diff: "PR #13 upgraded skills/unslop/references/comment-auditor.md with the full ruthless audit, trace/WHY verification, max-1-rerun rejection, and constraint-encoding protocol (plus restored visual-teaching.md & video-catchup.md).", role: "Automated UI quality grader (design_audit.py --strict), anti-AI-slop CSS checker (css-audit.js), and full ruthless comment-auditor protocol.", entry: "skills/ux-design/scripts/design_audit.py", scripts: ["design_audit.py", "css-audit.js", "comment-auditor.md"], children: [
     { name: "UI / A11y Grader", runtime: "design_audit.py" },
     { name: "CSS Slop Scanner", runtime: "css-audit.js" },
-    { name: "Component Scaffolder", runtime: "component_scaffold.py", touched: true, diff: "PR #11 removed the last real # type: ignore in component_scaffold.py:69 by loading token_generator.py via importlib.util.spec_from_file_location." }
+    { name: "Comment Auditor", runtime: "comment-auditor.md", touched: true, diff: "PR #13 restored the full Comment Auditor subagent prompt + parent verification, WHY-tracing, architect-MICRO sketch, and constraint-encoding loop in skills/unslop/references/comment-auditor.md." }
   ]},
   { id: "git-worktrees", label: "git-worktrees", infra: "db", runtime: "Local Git & Artifacts", plane: "p-store", role: "Git branches, isolated agent worktrees (worktree-audit.sh), and gitignored .audit/ review logs plus prototypes/ mockups.", entry: "skills/jstack-mode/scripts/worktree-audit.sh", scripts: ["worktree-audit.sh", ".gitignore"], children: [
     { name: "Branch & Worktree State", runtime: ".git / worktrees" },
@@ -387,12 +387,12 @@ const SUBSYSTEMS = [
     { name: "Claude Plugin Spec", runtime: ".claude-plugin/plugin.json" },
     { name: "Cursor Plugin Spec", runtime: ".cursor-plugin/plugin.json" }
   ]},
-  { id: "github-ci-api", label: "github-ci-api", infra: "external", runtime: "External HTTPS · GitHub", plane: "p-cloud", touched: true, diff: "PR #11 added design_audit.py --strict, css-audit.js, docs/code-map.md freshness diff verification, and concurrency cancellation to .github/workflows/validate.yml.", role: "GitHub Actions CI workflow (validate.yml) running repo gates, cockpit UI/CSS audits, and codemap freshness checks on every PR, plus watch-pr polling via gh CLI.", entry: ".github/workflows/validate.yml", scripts: ["validate.yml", "watch-pr/index.ts", "watch-pr/types.compile.ts"], children: [
-    { name: "PR Validation CI", runtime: "GitHub Actions", touched: true, diff: "PR #11 wired design_audit.py --strict, css-audit.js, docs/code-map.md freshness diff, and PR concurrency cancellation into .github/workflows/validate.yml." },
+  { id: "github-ci-api", label: "github-ci-api", infra: "external", runtime: "External HTTPS · GitHub", plane: "p-cloud", role: "GitHub Actions CI workflow (validate.yml) running repo gates, cockpit UI/CSS audits, and codemap freshness checks on every PR, plus watch-pr polling via gh CLI.", entry: ".github/workflows/validate.yml", scripts: ["validate.yml", "watch-pr/index.ts", "watch-pr/types.compile.ts"], children: [
+    { name: "PR Validation CI", runtime: "GitHub Actions" },
     { name: "PR Status Poller", runtime: "watch-pr (gh API)" },
     { name: "Human Merge Gate", runtime: "PR Review Approval" }
   ]},
-  { id: "cloud-dev-env", label: "cloud-dev-env", infra: "queue", runtime: "OpenTofu / Terraform IaC", plane: "p-cloud", role: "Cloud-agnostic Infrastructure-as-Code skill for provisioning temporary per-PR cloud test sandboxes with auto-delete TTLs and fake external APIs.", entry: "skills/cloud-dev-env/SKILL.md", scripts: ["skills/cloud-dev-env/SKILL.md"], children: [
+  { id: "cloud-dev-env", label: "cloud-dev-env", infra: "queue", runtime: "OpenTofu / Terraform IaC", plane: "p-cloud", role: "Cloud-agnostic Infrastructure-as-Code skill for provisioning temporary per-PR cloud test sandboxes with auto-delete TTLs, fake external APIs, and isolated load testing.", entry: "skills/cloud-dev-env/SKILL.md", scripts: ["skills/cloud-dev-env/SKILL.md", "skills/verify/references/load-testing.md"], children: [
     { name: "One-Time VPC & Stack", runtime: "OpenTofu / Terraform" },
     { name: "Local Fake Servers", runtime: "Isolated Test Twins" },
     { name: "Auto-Destroy Timer", runtime: "TTL Cleanup Trap" }
@@ -406,23 +406,24 @@ const EDGES = [
   { source: "implement", target: "validate-jstack", proto: "Verify Gate" },
   { source: "implement", target: "ux-unslop-audits", proto: "Code / UI Audit" },
   { source: "jstack-mode", target: "validate-jstack", proto: "Node CLI" },
-  { source: "jstack-mode", target: "system-atlas", proto: "Context & Brief" },
+  { source: "jstack-mode", target: "system-atlas", proto: "Context & Explainer" },
+  { source: "system-atlas", target: "formal-verification", proto: "Statechart SVG" },
   { source: "jstack-mode", target: "formal-verification", proto: "Proof Run" },
   { source: "validate-jstack", target: "plugin-manifests", proto: "JSON Sync Check" },
   { source: "validate-jstack", target: "github-ci-api", proto: "CI Gate" },
   { source: "system-atlas", target: "git-worktrees", proto: "Git / File Scan" },
   { source: "ux-unslop-audits", target: "git-worktrees", proto: "HTML Audit" },
   { source: "git-worktrees", target: "github-ci-api", proto: "HTTPS Push / PR" },
-  { source: "jstack-mode", target: "cloud-dev-env", proto: "Sandbox IaC" },
+  { source: "jstack-mode", target: "cloud-dev-env", proto: "Sandbox + Load Test" },
   { source: "cloud-dev-env", target: "github-ci-api", proto: "PR Proof Status" }
 ];
 
 const PR_LEDGER = [
+  { pr: "#13", title: "Add Interactive Visual Explainer (statechart) & Restore TS/Video/Teach/Comment Refs", strategy: "Aligned", changed: "system-atlas, implement, communicate, investigate, unslop", checks: "22 skills, 130 md files, 0 bypasses, codemap diff", sandbox: "Local CLI + CI", skills: "system-atlas, formal-verification, implement, unslop" },
+  { pr: "#12", title: "Add verify Mode 8 (LOAD-TEST): Open-Loop k6 & Locust Load Testing", strategy: "Aligned", changed: "skills/verify/ (+load-testing.md), performance.md, cloud-dev-env", checks: "Open-loop thresholds + Digital Twin prod-guard", sandbox: "Local CLI + CI", skills: "verify, jstack-mode, cloud-dev-env" },
   { pr: "#11", title: "Automate Shift-Left Gates, Zero Real Bypasses & Codemap CI Freshness", strategy: "Aligned", changed: "validate-jstack.mjs, component_scaffold.py, validate.yml", checks: "Em-dash + 0-bypass + UI/CSS CI + codemap diff", sandbox: "Local CLI + CI", skills: "compound, ux-design, unslop, system-atlas" },
   { pr: "#10", title: "Add Merge & Deploy Locking, CAS Landing & Monotonic SHA Fencing", strategy: "Aligned", changed: "jstack-mode (+merge-and-deploy-safety.md), playbooks", checks: "Conflict range-diff + CAS + SHA fencing blueprints", sandbox: "Local CLI + CI", skills: "jstack-mode, system-atlas" },
-  { pr: "#9", title: "Add Optional Read-Only Live Telemetry Scripts Contract", strategy: "Aligned", changed: "system-atlas, performance.md, architect, implement", checks: "Zero-PII + offline-safe PROD-STATS contract", sandbox: "Local CLI + CI", skills: "system-atlas, jstack-mode" },
-  { pr: "#8", title: "Add Agent System Context & Deterministic Code Map (CONTEXT-MAP)", strategy: "Aligned", changed: "system-atlas, jstack-mode, implement, architect, docs/", checks: "gather_facts.py --mode codemap idempotent", sandbox: "Local CLI + CI", skills: "system-atlas, jstack-mode, implement" },
-  { pr: "#7", title: "Add Concurrency/Locking, Python Async/FastAPI & Custom Linter Guides", strategy: "Aligned", changed: "skills/implement/ (+3 refs), compound, performance.md", checks: "Python AST linter blueprint + Ruff/ast-grep", sandbox: "Local CLI + CI", skills: "implement, compound, system-atlas" }
+  { pr: "#9", title: "Add Optional Read-Only Live Telemetry Scripts Contract", strategy: "Aligned", changed: "system-atlas, performance.md, architect, implement", checks: "Zero-PII + offline-safe PROD-STATS contract", sandbox: "Local CLI + CI", skills: "system-atlas, jstack-mode" }
 ];
 
 const NEXT_CHECKS = [
@@ -457,11 +458,11 @@ const PROTOTYPES_LIST = [
 
 const SKILL_GROUPS = [
   { name: "jstack-mode (Router, 30 Principles, 20 Playbooks, Merge/Deploy Locks)", files: 45, pct: 100, path: "skills/jstack-mode/" },
-  { name: "implement + architect (Coding Craft, Async/FastAPI, Locking, Linters)", files: 16, pct: 95, path: "skills/implement/ + skills/architect/" },
-  { name: "formal-verification (TLA+ / TLC / Lean4 Pipeline)", files: 498, pct: 90, path: "skills/formal-verification/" },
-  { name: "system-atlas (Factory Cockpit, System Context & Code Map)", files: 4, pct: 92, path: "skills/system-atlas/" },
-  { name: "product-strategy-philosophy + spec-prd (PM Factory)", files: 8, pct: 80, path: "PSP.md + skills/spec-prd/" },
-  { name: "ux-design + unslop + verify + cloud-dev-env (Audit & Sandboxes)", files: 26, pct: 74, path: "skills/ux-design/ + unslop/ + verify/ + cloud-dev-env/" }
+  { name: "implement + architect (Coding Craft, TS, Async/FastAPI, Locking, Linters)", files: 17, pct: 96, path: "skills/implement/ + skills/architect/" },
+  { name: "formal-verification (TLA+ / TLC / Lean4 + Statechart Compiler)", files: 498, pct: 92, path: "skills/formal-verification/" },
+  { name: "system-atlas (Factory Cockpit, Visual Explainer, Context & Code Map)", files: 5, pct: 95, path: "skills/system-atlas/" },
+  { name: "communicate + investigate + product-strategy (Video, Visual Teach, PSP)", files: 21, pct: 84, path: "skills/communicate/ + investigate/ + PSP.md" },
+  { name: "ux-design + unslop (Comment Auditor) + verify (LOAD-TEST) + cloud-dev-env", files: 27, pct: 80, path: "skills/ux-design/ + unslop/ + verify/ + cloud-dev-env/" }
 ];
 
 const SUB_MAP = Object.fromEntries(SUBSYSTEMS.map(s => [s.id, s]));
@@ -473,7 +474,7 @@ const DEFAULT_STATE = () => ({
   deckOpen: true,
   archMode: "plane",
   archPlane: "p-cli",
-  archSub: "validate-jstack",
+  archSub: "system-atlas",
   highlightPrDelta: true,
   protoOpen: true,
   owned: { "validate-jstack": true, "system-atlas": true, "implement": true },
@@ -529,27 +530,27 @@ function renderStatusTab(stage) {
     <div class="trend-grid">
       <div class="trend-card">
         <div class="trend-lbl">Automated Checks ${tip("Automated Checks", "Deterministic scripts and CI rules (validate-jstack.mjs em-dash & zero-bypass gates, gather_facts.py codemap freshness diff, design_audit.py --strict, css-audit.js, and GitHub CI) that block broken PRs before human review.")}</div>
-        <div class="trend-top"><span class="trend-val">15</span><span class="pill good">+8 in 5 PRs</span></div>
+        <div class="trend-top"><span class="trend-val">15</span><span class="pill good">+4 in 5 PRs</span></div>
         <div class="trend-hint">Repo gates, 0-bypass, UI audits &amp; codemap CI</div>
-        ${sparkSvg([8, 10, 11, 11, 15], P.good)}
+        ${sparkSvg([11, 11, 15, 15, 15], P.good)}
       </div>
       <div class="trend-card">
         <div class="trend-lbl">Script &amp; Type Checks ${tip("Script & Type Checks", "Every helper script (.ts, .py, .js, .mjs, .sh) and inline cockpit script is syntax-checked and scanned for linter bypasses automatically on every PR.")}</div>
         <div class="trend-top"><span class="trend-val">120 / 120</span><span class="pill good">100% pass</span></div>
         <div class="trend-hint">Code files verified cleanly in CI</div>
-        ${sparkSvg([118, 120, 120, 120, 120], P.accent)}
+        ${sparkSvg([120, 120, 120, 120, 120], P.accent)}
       </div>
       <div class="trend-card">
         <div class="trend-lbl">Linter Bypasses ${tip("Linter Bypasses", "Inline comments like @ts-ignore or # type: ignore that silence warnings without fixing the root issue. This repo now has 0 real bypasses (only 4 intentional negative type proofs in watch-pr/types.compile.ts).")}</div>
         <div class="trend-top"><span class="trend-val">0 real</span><span class="pill good">+4 type proofs</span></div>
         <div class="trend-hint">Locked at 0 by validate-jstack.mjs §6</div>
-        ${sparkSvg([2, 1, 1, 1, 0], P.good)}
+        ${sparkSvg([1, 1, 0, 0, 0], P.good)}
       </div>
       <div class="trend-card">
         <div class="trend-lbl">Review-to-Lint Rate ${tip("Review-to-Lint Rate", "Percentage of issues caught during PR reviews (like em-dashes, linter bypasses, missing Reset buttons, inline JS errors, or vendor leaks) converted into permanent automated checks.")}</div>
         <div class="trend-top"><span class="trend-val">100%</span><span class="pill purple">8 of 8 issues</span></div>
         <div class="trend-hint">All review catches converted into CI gates</div>
-        ${sparkSvg([85, 95, 100, 100, 100], P.purple)}
+        ${sparkSvg([100, 100, 100, 100, 100], P.purple)}
       </div>
     </div>
 
@@ -558,18 +559,18 @@ function renderStatusTab(stage) {
         <h2><span>Product Strategy Alignment ${tip("Product Strategy (PSP.md)", "Your repo's Product Strategy Philosophy file spells out the main goal, explicit avoid-list, and trade-offs so coding agents stay aligned on every PR.")}</span> <span class="pill good">Aligned · ${LATEST_PR}</span></h2>
         <p class="muted" style="font-size:13px;margin-top:0">Checked against <code>PSP.md</code> main goal: <em>"Run an opinionated, deterministic PM + Architecture + Engineering + DevOps Software Factory in any coding agent without lock-in, cognitive debt, or skill bloat."</em></p>
         <ul style="margin:6px 0 0;padding-left:18px;font-size:13px">
-          <li><strong>Avoid-List Check:</strong> Passed. 0 Cursor/pstack leaks, 0 real linter bypasses across all 120 code files, and 22 skills kept intact.</li>
-          <li><strong>Inverted Pyramid of Constraints:</strong> Converted em-dash bans, zero-bypass policy, UI/CSS audits, and <code>docs/code-map.md</code> freshness from prose reminders into fast CI gates.</li>
+          <li><strong>Avoid-List Check:</strong> Passed. Added <code>VISUAL-EXPLAINER</code> + 5 deep references inside existing skills (22-skill cap intact, 0 vendor leaks, 0 real bypasses).</li>
+          <li><strong>Visual-First Review Loop:</strong> Every PR updating <code>docs/factory-cockpit.html</code> now pairs with <code>VISUAL-EXPLAINER</code> and <code>formal-verification</code> <code>scripts/statechart</code>.</li>
           <li><strong>Human Merge Gate:</strong> Enforced in <code>AGENTS.md</code>. Every PR waits for CI pass and explicit human approval before merge.</li>
         </ul>
       </section>
       <section class="card">
         <h2>Latest ${LATEST_PR} Summary <span class="pill info">Open for Review</span></h2>
-        <p class="muted" style="font-size:13px;margin-top:0"><strong>Automate All 3 Shift-Left Gates, Zero Real Bypasses &amp; Codemap Freshness in CI</strong></p>
+        <p class="muted" style="font-size:13px;margin-top:0"><strong>Interactive Visual Explainer (<code>statechart</code>) &amp; Restored Full References</strong></p>
         <ul style="margin:6px 0 0;padding-left:18px;font-size:13px">
-          <li><strong>Removed last bypass:</strong> Replaced <code>sys.path</code> + <code># type: ignore</code> in <code>component_scaffold.py:69</code> with stdlib <code>importlib.util.spec_from_file_location</code>.</li>
-          <li><strong>Hardened validator:</strong> Added cockpit em-dash rejection (<code>U+2014</code>) and a repo-wide zero-real-bypass gate to <code>scripts/validate-jstack.mjs</code> (verified with negative tests).</li>
-          <li><strong>Hardened GitHub CI:</strong> Added <code>design_audit.py --strict</code>, <code>css-audit.js</code>, <code>docs/code-map.md</code> freshness diff check, and PR concurrency cancellation to <code>.github/workflows/validate.yml</code>.</li>
+          <li><strong>Visual Explainer:</strong> Added Mode 4 (<code>VISUAL-EXPLAINER</code>) + <code>references/visual-explainer.md</code> in <code>system-atlas</code> wired to <code>formal-verification</code> <code>scripts/statechart</code> and <code>opening-a-pr.md</code>.</li>
+          <li><strong>Restored full craft:</strong> Added <code>typescript-patterns.md</code> (<code>implement</code>), <code>video-catchup.md</code> (<code>communicate</code>), <code>visual-teaching.md</code> (<code>investigate</code>), and upgraded <code>comment-auditor.md</code> (<code>unslop</code>).</li>
+          <li><strong>Verified locally &amp; in CI:</strong> <code>validate-jstack.mjs</code> (22 skills, 130 markdown files, 0 bypasses), <code>design_audit.py --strict</code> (100/100), <code>css-audit.js</code> (0 issues), and <code>docs/code-map.md</code> diff.</li>
         </ul>
       </section>
     </div>
@@ -782,7 +783,7 @@ function renderArchTab(stage) {
       else if (ids.has(e.source) && dnMap.has(e.target)) edges.push({ source: e.source, target: e.target, tone: "good" });
     });
     const touchedInPlane = state.highlightPrDelta ? subs.filter(s => s.touched) : [];
-    const primaryTouched = touchedInPlane.find(s => s.id === "validate-jstack") || touchedInPlane[0];
+    const primaryTouched = touchedInPlane.find(s => s.id === "system-atlas") || touchedInPlane[0];
     const diffBanner = touchedInPlane.length
       ? `<div class="diff-callout"><div><strong>${esc(LATEST_PR)} Changes in this layer:</strong> ${touchedInPlane.map(s => `<code>${esc(s.label)}</code>: ${esc(s.diff)}`).join(" ")}</div><button type="button" class="btn-primary" id="inspect-pr-sub" data-sub="${esc(primaryTouched.id)}" style="min-height:30px;font-size:12px">Inspect ${esc(primaryTouched.label)} →</button></div>`
       : "";
@@ -992,7 +993,7 @@ function renderOpsTab(stage) {
           <table class="resp-table">
             <thead><tr><th>Work Item</th><th>How It Runs</th><th>Status</th></tr></thead>
             <tbody>
-              <tr><td data-label="Work Item"><code>PR #11 · Shift-Left Gates &amp; 0 Bypasses</code></td><td data-label="Execution">Validator + CI UI/codemap gates + negative proofs</td><td data-label="Status"><span class="pill info">In Review</span></td></tr>
+              <tr><td data-label="Work Item"><code>PR #13 · Visual Explainer &amp; Full Refs</code></td><td data-label="Execution">VISUAL-EXPLAINER (statechart) + 4 restored refs</td><td data-label="Status"><span class="pill info">In Review</span></td></tr>
               <tr><td data-label="Work Item"><code>Reusable CI pipeline lock linter</code></td><td data-label="Execution">1 agent (checks concurrency locks &amp; -lock=false)</td><td data-label="Status"><span class="pill warn">Queued</span></td></tr>
               <tr><td data-label="Work Item"><code>Run watch-pr tsc --noEmit in CI</code></td><td data-label="Execution">1 agent (workflow update)</td><td data-label="Status"><span class="pill warn">Queued</span></td></tr>
             </tbody>

@@ -2,25 +2,27 @@
 name: system-atlas
 description: >-
   Defeat cognitive debt for humans and give coding agents fast, grounded
-  system context: BRIEF (per-repo Architecture & AI-Native Factory Brief at
-  docs/factory-cockpit.html), PR-REVIEW (gitignored per-PR interactive review
-  surface at .audit/pr-<slug>-review.html), and CONTEXT-MAP (concise human-owned
-  production profile at docs/system-context.md paired with a deterministically
-  generated docs/code-map.md for fast agent navigation without stale hand-written
-  file lists).
+  system context across four modes: BRIEF (per-repo Architecture & AI-Native
+  Factory Brief at docs/factory-cockpit.html), PR-REVIEW (gitignored per-PR
+  interactive review surface at .audit/pr-<slug>-review.html), CONTEXT-MAP
+  (human-owned docs/system-context.md + deterministic docs/code-map.md), and
+  VISUAL-EXPLAINER (interactive step-through PR/subsystem visual explainer
+  using formal-verification scripts/statechart + inline/Pele SVGs included on
+  every PR that generates or updates a Factory Cockpit).
 ---
 
-# System Atlas, Context Maps & Factory Briefs (`system-atlas`)
+# System Atlas, Context Maps & Visual Explainers (`system-atlas`)
 
-> **Separate "reading every line of boilerplate" from "owning the mental model."** Never generate shallow folder-count HTML dumps or maintain hand-written file lists that drift out of date. Run [`scripts/gather_facts.py`](scripts/gather_facts.py) for grounded numbers and module maps, pair with concise production facts in `docs/system-context.md`, and author sharp single-HTML briefs for humans.
+> **Separate "reading every line of boilerplate" from "owning the mental model."** Never generate shallow folder-count HTML dumps or maintain hand-written file lists that drift out of date. Run [`scripts/gather_facts.py`](scripts/gather_facts.py) for grounded numbers and module maps, pair with concise production facts in `docs/system-context.md`, and author sharp single-HTML briefs and interactive statechart explainers for humans.
 
-HTML outputs (`BRIEF` and `PR-REVIEW`) follow [`references/html-design-system.md`](references/html-design-system.md): **single self-contained `.html` file**, opens directly via `file://` with **zero local server**, CDNs allowed (with clean offline fallback), and `localStorage` persistence with a visible **Reset / Clear State** button.
+HTML outputs (`BRIEF`, `PR-REVIEW`, and `VISUAL-EXPLAINER`) follow [`references/html-design-system.md`](references/html-design-system.md): **single self-contained `.html` file**, opens directly via `file://` with **zero local server**, CDNs allowed (with clean offline fallback), and `localStorage` persistence with a visible **Reset / Clear State** button.
 
 | Mode | Output Artifact | When to Run | Commit to Git? |
 |---|---|---|---|
-| **`BRIEF`** | `docs/factory-cockpit.html` | Repo onboarding, `playbooks/repo-hardening.md`, and **after meaningful architectural, functional, or guardrail PRs** (skip tiny refactors/typos so diffs stay clean) | Yes (updated only on meaningful changes) |
-| **`PR-REVIEW`** | `.audit/pr-<slug>-review.html` | Before opening/merging any non-trivial PR (`playbooks/opening-a-pr.md`, `playbooks/factory-run.md`) to review boundaries, proofs, screenshots, and unresolved assumptions visually | No (gitignored under `.audit/`) |
+| **`BRIEF`** | `docs/factory-cockpit.html` | Repo onboarding, `playbooks/repo-hardening.md`, and **after meaningful architectural, functional, or guardrail PRs** (pairs with `VISUAL-EXPLAINER` on every cockpit-updating PR) | Yes (updated only on meaningful changes) |
+| **`PR-REVIEW`** | `.audit/pr-<slug>-review.html` | Before opening/merging any non-trivial PR (`playbooks/opening-a-pr.md`, `playbooks/factory-run.md`) to review boundaries, proofs, screenshots, interactive statecharts, and unresolved assumptions | No (gitignored under `.audit/`) |
 | **`CONTEXT-MAP`** | `docs/system-context.md` + `docs/code-map.md` | Repo bootstrap (`setup.md`, `repo-hardening.md`) and whenever production scale, worker/replica counts, invariants, or module boundaries change | Yes (keep `system-context.md` human-curated ~60-80 lines; auto-generate `code-map.md`) |
+| **`VISUAL-EXPLAINER`** | Embedded in PR cockpit/review or `.audit/explainer-<slug>.html` | Automatically on every PR that generates/updates a Factory Cockpit, or standalone to explain complex flows, diffs, and state machines via `formal-verification` (`scripts/statechart`) | Only when embedded in `docs/factory-cockpit.html`; standalone files stay gitignored under `.audit/` |
 
 ---
 
@@ -33,11 +35,11 @@ HTML outputs (`BRIEF` and `PR-REVIEW`) follow [`references/html-design-system.md
 2. **Read the real system before writing HTML:**
    - Read `docs/system-context.md` and `docs/code-map.md` (if present), plus the entry points, core modules, data/schema models, CI/linter configs, `docs/psp/` (if present), `docs/adr/`, `verify-*/`, and the last 5-10 meaningful commits/PRs.
    - Understand *how* the system works end-to-end, *why* its key boundaries exist, what actually changed recently for users, and what mechanical checks protect it today.
-3. **Author or update `docs/factory-cockpit.html`** following [`references/html-design-system.md`](references/html-design-system.md):
+3. **Author or update `docs/factory-cockpit.html`** following [`references/html-design-system.md`](references/html-design-system.md) and [`references/visual-explainer.md`](references/visual-explainer.md):
    - **Plain English + Interactive `?` Tooltips (Zero Jargon, Zero Em-Dashes):** Never use cryptic internal buzzwords without plain labels (use *Automated Checks*, *Hidden E2E Checks*, *Linter Bypasses*, *Review-to-Lint Rate*, *Cloud Test Sandboxes*, *Planned Task Specs*). Attach hover + mobile-tap `?` tooltips to every metric and concept, and avoid em-dashes in UI copy.
    - **V3 PR Command Deck + Equal-Flex 5-Tab Bar:** Pin a slim 30-second health bar at the top plus a collapsible Latest-PR Command Deck above an always-visible 5-tab bar (desktop + mobile, zero hidden horizontal scrolling):
      1. **`Factory Status`:** 4 SVG trend sparklines across recent PRs, Product Strategy (`PSP.md`) alignment check, Latest PR summary, and PR-by-PR history table.
-     2. **`Architecture` (`id="dep-explorer"`):** Pinned Big-Picture System Topology minimap + 100%-width pan/zoom inline `<svg>` stage showing **real infrastructure shapes and protocols** (Browser SPA chrome, Cloud Run / App Container boxes, Pub/Sub / Queue stadiums, Database / Storage cylinders, External HTTPS dashed boundaries, or honest CLI/ADE equivalents for non-server repos) with PR change highlights and automatic vertical mobile layout (`<= 640px`).
+     2. **`Architecture` (`id="dep-explorer"`):** Pinned Big-Picture System Topology minimap + 100%-width pan/zoom inline `<svg>` stage showing **real infrastructure shapes and protocols** (Browser SPA chrome, Cloud Run / App Container boxes, Pub/Sub / Queue stadiums, Database / Storage cylinders, External HTTPS dashed boundaries, or honest CLI/ADE equivalents for non-server repos) with PR change highlights, interactive statechart / visual explainer step-through for touched flows (`VISUAL-EXPLAINER`), and automatic vertical mobile layout (`<= 640px`).
      3. **`Checks & Lints`:** Recently added automated checks, past bugs converted into permanent lints/tests, and an interactive triage queue for suggested next checks to automate (`localStorage` + Reset).
      4. **`Infra & Tasks`:** Cloud Test Sandbox (`infra/cde/` or repo automation) file tree, Planned Task Specs outline, and active repo skills/playbooks usage.
      5. **`Prototypes`:** Hybrid preview embedding the latest single-HTML prototype in a toggleable `<iframe srcdoc>` plus Download HTML links for recent mockups.
@@ -52,9 +54,9 @@ HTML outputs (`BRIEF` and `PR-REVIEW`) follow [`references/html-design-system.md
    ```bash
    python3 -B scripts/gather_facts.py --repo . --mode pr --base main
    ```
-2. **Author `.audit/pr-<slug>-review.html`** (gitignored) following [`references/html-design-system.md`](references/html-design-system.md):
+2. **Author `.audit/pr-<slug>-review.html`** (gitignored) following [`references/html-design-system.md`](references/html-design-system.md) and [`references/visual-explainer.md`](references/visual-explainer.md):
    - **Blast-Radius Safety Fact:** The one load-bearing fact this change is safe because of (from `investigate` `BLAST-RADIUS`: executed proof, never assertions).
-   - **Architecture & Boundary Delta:** Crisp flow/table showing *only* the boundaries, schemas, APIs, or state transitions touched, plus loud warnings if `gather_facts.py` caught any newly added code suppressions.
+   - **Interactive Visual Explainer & Statechart Delta:** Step-through clickable SVG/Mermaid statechart showing touched boundaries, states, guard conditions, and Before/After PR differences (compiled via `formal-verification` `scripts/statechart` whenever `.tla`/`.lean` specs exist, or extracted from real code transitions), plus loud warnings if `gather_facts.py` caught any newly added code suppressions.
    - **Functional Proof & Visual Captures:** Embedded Playwright screenshots (`populated`/`empty`/`loading`/`error`) or executed verification/holdout transcripts.
    - **Interactive Assumption Triage:** Every `Unresolved Assumption` rendered with **`Accept`**, **`Shift Left`**, and **`Block`** buttons + optional notes persisted in `localStorage`, a **Reset / Clear State** button, and a **1-click Copy Review Verdict** button exporting crisp Markdown back to GitHub or the coding agent.
 
@@ -79,10 +81,21 @@ Coding agents should not guess user load, production replica counts, or spend 15
 
 ---
 
+## Mode 4: VISUAL-EXPLAINER (Interactive PR & Statechart Walkthrough)
+
+Run automatically on every PR that generates or updates a Factory Cockpit (`BRIEF`) or PR Review Surface (`PR-REVIEW`), and standalone whenever a reviewer needs a visual walkthrough of a complex diff or state machine. Follow [`references/visual-explainer.md`](references/visual-explainer.md):
+
+1. **Use `formal-verification` (`scripts/statechart`) when formal models exist:** Compile touched `.tla` or `.lean` files via [`../formal-verification/SKILL.md`](../formal-verification/SKILL.md) (`VISUALIZE` mode) and render clean light/dark SVGs via [`../formal-verification/references/render.md`](../formal-verification/references/render.md) (`pele@1.9.0`), surfacing any bug or unproven paths in plain English.
+2. **Extract real code statecharts when no formal model exists:** Map actual states, transitions, guards, error paths, and exact `file:line` references from the diff into a clickable inline `<svg>` with **Before PR / After PR** diff highlights and **Step 1 -> N** progressive walkthrough controls.
+3. **Embed or stage cleanly:** Embed directly inside `docs/factory-cockpit.html` / `.audit/pr-<slug>-review.html` (or save standalone to `.audit/explainer-<slug>.html`, gitignored) with `localStorage` persistence, **Reset / Clear State**, zero em-dashes, and desktop + mobile responsiveness.
+
+---
+
 ## Bundled Resources
 
 | Path | Purpose |
 |---|---|
 | [`scripts/gather_facts.py`](scripts/gather_facts.py) | Read-only Python 3 fact collector (`--mode repo`, `--mode pr`, and `--mode codemap --out docs/code-map.md`) |
-| [`templates/system-context-template.md`](templates/system-context-template.md) | Concise ~60-line template for `docs/system-context.md` (user load, stage, worker/replica counts, invariants) |
+| [`templates/system-context-template.md`](templates/system-context-template.md) | Concise ~60-line template for `docs/system-context.md` (user load, stage, worker/replica counts, invariants, live telemetry commands) |
 | [`references/html-design-system.md`](references/html-design-system.md) | Editorial precision HTML/CSS craft bar, interactivity rules, and anti-boilerplate checklist |
+| [`references/visual-explainer.md`](references/visual-explainer.md) | Interactive PR Visual Explainer & `formal-verification` `scripts/statechart` integration blueprint |

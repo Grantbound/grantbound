@@ -150,16 +150,18 @@ Then rewrite the prompt to ask for exactly that. Instruct the executing agent to
 
 ---
 
-## Mode 4: PLAN (Multi-Phase / Multi-PR Execution Graph)
+## Mode 4: PLAN (Execution-DAG Concurrency & Multi-PR Plan)
 
-When work spans multiple PRs or parallel workers:
-1. Skip planning for trivial 1–2 file changes with an obvious approach — say so and stop.
-2. Settle empirical forks with a throwaway prototype before freezing the plan (single self-contained `.html` file for UI/UX forks). Ask the human only about product or preference calls no run can settle.
+When work spans multiple chunks or PRs, treat execution planning like performance-optimizing concurrency (single-threaded sync vs. async scouts vs. multi-core parallel writers):
+
+1. Skip planning for trivial 1-2 file changes with an obvious approach — say so and proceed directly in the main agent.
+2. Settle empirical forks first: use a single self-contained `.html` prototype (`playbooks/prototype.md`) for UI/UX forks, or spawn 3-5 `orchestrate` (`ARENA` `ROLE: SCOUT`) explorers in disposable CDEs/sandboxes to test competing architectures/methodologies before freezing the plan. Ask the human only about product or preference calls no run can settle.
 3. Output a plan file (`docs/specs/<slug>-plan.md`) opening with:
    - What changes and why
-   - PR IDs in landing order + dependency graph (which PRs branch independently from trunk, which stack, and disjoint file ownership per PR)
-   - One section per PR with checkboxes for: dependencies, owned files, the one behavior change, visible result, and verification boxes (**unit + live surface + perf + holdout scenario**). Mark interaction-changing PRs as human-review-gated.
-4. Hand back the plan path and pause for the human's Spec/Architecture Interrupt Gate before execution.
+   - **Visual Execution-DAG Workflow Diagram (Mermaid `flowchart LR` / `flowchart TD`):** Show every chunk in order, which chunks must run **Serial (Main Agent)**, which optional `ARENA` scout forks happen before locking a design, which disjoint chunks are **Parallel Candidates (Explicit User Opt-In Writer `SWARM`)**, and where **Join Barriers** merge back into the main agent for integration and optional high-risk `SCOUT` verification.
+   - **Concurrency Recommendation Table:** For each chunk or parallel group, state `Recommended Mode` (`Serial Main Agent` | `ARENA Scouts` | `Parallel Candidate: SWARM Opt-In` | `Serial Join`), `File Ownership` (`Owns` / `Do NOT touch`), and `Why` (shared mental model / upstream contract / cold-start vs. wall-clock speedup trade-off).
+   - One section per chunk/PR with checkboxes for: dependencies, owned files, the single behavior change, observable result, and verification boxes (**unit + live surface + perf/contract + holdout scenario**). Mark interaction-, API-, auth-, or schema-changing PRs as human-review-gated.
+4. Hand back the plan path and pause at **Human Interrupt Gate #2 (Plan & Concurrency Approval)** so the operator explicitly chooses **Serial (default)** vs. authorizing **Writer `SWARM`** on specific parallel DAG lanes before implementation starts.
 
 ---
 
