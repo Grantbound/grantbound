@@ -106,14 +106,23 @@ AI-enabled evaluations:
    behavior, missing authz check, weakened test assertion, N+1 query, or
    unbounded token loop) and test whether the candidate catches root causes.
 3. **Eval & Verification Design:** Ask the candidate to design an automated
-   evaluation harness (golden dataset, semantic invariants, failure grading,
-   cost/latency budgets) for a non-deterministic workflow.
-4. **Systems & Cost Architecture:** Test tiered model routing, prompt caching,
-   MCP/tool boundary security (OWASP LLM/Agentic risks), fallback design, and
-   deterministic-vs-probabilistic partitioning.
+   evaluation harness (golden dataset first, pass cutoff, confidence calibration,
+   low-confidence HITL curation, failure grading, and cost/latency budgets) for
+   a non-deterministic workflow.
+4. **Systems, Cost & Shift-Left Architecture:** Test tiered compute selection
+   (**L0 Deterministic Code → L1 Classical ML → L2 Single LLM Task → L3
+   Workflow → L4 Agent**), prompt caching, MCP/tool boundary security (OWASP
+   LLM/Agentic risks), deterministic fast-path + fallback design, and how they
+   log LLM I/O + user outcomes to distill repeated AI steps back into ML or code.
 5. **Product Taste & High Agency:** Probe past work where the candidate threw
    away a fast prototype, said no to bloat, or worked directly with frontline
    users to solve a root cause.
+
+> **The Shift-Left Hiring Signal:** Strong AI-native engineers do not reach for
+> an agent by default. They treat AI as a self-improving data loop — capturing
+> user interactions, user outcomes, and every LLM input/output + confidence
+> score so the team can continuously train classical ML models, expand golden
+> evals, and replace expensive LLM/agent steps with deterministic code.
 
 ### Solve the "Great Bifurcation": Protect the Junior-to-Senior Pipeline
 AI acts as an asymmetric amplifier: it 5–10×s senior engineers who possess

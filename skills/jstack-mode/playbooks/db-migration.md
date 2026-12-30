@@ -6,9 +6,10 @@ Read `../../architect/references/data-lifecycle.md` before writing any migration
 
 1. **Ground in Real Production Scale:**
    - Read `docs/system-context.md` (and run any registered read-only telemetry script) to check live table row counts, write RPS, replica lag, and peak traffic windows. Never treat a 50M-row table like a 10-row dev fixture.
-2. **Design as Expand-Contract (N-1 Compatible):**
+2. **Design as Expand-Contract (N-1 Compatible) & Pause for Approval:**
    - Confirm the old application revision (`N-1`) keeps working after the migration runs (instant rollback safety).
    - If renaming/dropping columns, changing types, or adding strict constraints, split explicitly across releases: **PR 1 (Expand + dual-write)** -> **Batched backfill + parity check** -> **PR 2 (Switch reads)** -> **Soak** -> **PR 3 (Contract / drop old)**.
+   - **Pre-Implementation Gate:** Present the phased migration spec (table sizes, lock level, rollback path, backfill plan) and wait for explicit operator approval before writing migration code.
 3. **Enforce Mechanical Lock-Safety Rules:**
    - Prefix DDL with `SET lock_timeout = '3s'; SET statement_timeout = '30s';`.
    - Use `CREATE INDEX CONCURRENTLY` (outside transaction blocks) and `ADD CONSTRAINT ... NOT VALID` followed by `VALIDATE CONSTRAINT`.

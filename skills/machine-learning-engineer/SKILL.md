@@ -28,6 +28,7 @@ For deep guidance on each phase, read the reference files listed at the bottom.
 - [ ] Identify success metrics: both ML metrics (AUC-PR, RMSE) and business metrics (revenue, churn, cost)
 - [ ] Determine data availability, label quality, and latency/throughput SLAs
 - [ ] Assess class imbalance and subgroup fairness risks early
+- [ ] **Shift-Left Distillation Check:** If replacing a costly LLM task/workflow (`L2–L4`) with classical ML (`L1`), reuse the logged `ai_invocation_log` + human-curated golden eval dataset (`../llm-agent-architect/references/shift-left-and-distillation.md`) as the training/eval benchmark and keep the higher tier only as a low-confidence fallback
 
 ### Data Pipeline
 - [ ] EDA: distributions, correlations, missingness mechanisms (MCAR/MAR/MNAR), outliers

@@ -19,7 +19,7 @@ HTML outputs (`BRIEF`, `PR-REVIEW`, and `VISUAL-EXPLAINER`) follow [`references/
 
 | Mode | Output Artifact | When to Run | Commit to Git? |
 |---|---|---|---|
-| **`BRIEF`** | `docs/factory-cockpit.html` | Repo onboarding, `playbooks/repo-hardening.md`, and **after meaningful architectural, functional, or guardrail PRs** (pairs with `VISUAL-EXPLAINER` on every cockpit-updating PR) | Yes (updated only on meaningful changes) |
+| **`BRIEF`** | `docs/factory-cockpit.html` | Repo onboarding, `playbooks/repo-hardening.md`, and **mandatory on every PR** (pairs with `VISUAL-EXPLAINER` on every PR; enforced by CI) | Yes (updated on every PR) |
 | **`PR-REVIEW`** | `.audit/pr-<slug>-review.html` | Before opening/merging any non-trivial PR (`playbooks/opening-a-pr.md`, `playbooks/factory-run.md`) to review boundaries, proofs, screenshots, interactive statecharts, and unresolved assumptions | No (gitignored under `.audit/`) |
 | **`CONTEXT-MAP`** | `docs/system-context.md` + `docs/code-map.md` | Repo bootstrap (`setup.md`, `repo-hardening.md`) and whenever production scale, worker/replica counts, invariants, or module boundaries change | Yes (keep `system-context.md` human-curated ~60-80 lines; auto-generate `code-map.md`) |
 | **`VISUAL-EXPLAINER`** | Embedded in PR cockpit/review or `.audit/explainer-<slug>.html` | Automatically on every PR that generates/updates a Factory Cockpit, or standalone to explain complex flows, diffs, and state machines via `formal-verification` (`scripts/statechart`) | Only when embedded in `docs/factory-cockpit.html`; standalone files stay gitignored under `.audit/` |
