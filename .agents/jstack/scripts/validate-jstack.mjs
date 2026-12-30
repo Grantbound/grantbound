@@ -165,6 +165,29 @@ if (existsSync(modePath)) {
   if (!/at least 3 genuinely distinct variants/i.test(protoText)) {
     errors.push("skills/jstack-mode/playbooks/prototype.md must require at least 3 genuinely distinct variants");
   }
+  const APPROVAL_GATE_RE = /final prototype.*design\/spec|design\/spec.*final prototype/i;
+  if (!APPROVAL_GATE_RE.test(modeText) || !/Pre-Implementation Approval Gate/i.test(modeText)) {
+    errors.push("skills/jstack-mode/SKILL.md must enforce the Pre-Implementation Approval Gate (final prototype or design/spec approval before coding)");
+  }
+  const featureText = readFileSync(join(SKILLS_DIR, "jstack-mode", "playbooks", "feature.md"), "utf8");
+  if (!APPROVAL_GATE_RE.test(featureText)) {
+    errors.push("skills/jstack-mode/playbooks/feature.md must require user approval of a final prototype or design/spec before building");
+  }
+  const implementText = readFileSync(join(SKILLS_DIR, "implement", "SKILL.md"), "utf8");
+  if (!APPROVAL_GATE_RE.test(implementText)) {
+    errors.push("skills/implement/SKILL.md must verify user approval of a final prototype or design/spec before editing production code");
+  }
+  const setupText = readFileSync(join(SKILLS_DIR, "jstack-mode", "references", "setup.md"), "utf8");
+  if (!/Always use `jstack`.*unless the user explicitly says not to/i.test(setupText)) {
+    errors.push("skills/jstack-mode/references/setup.md must instruct bootstrapped AGENTS.md files to always use jstack unless the user explicitly says not to");
+  }
+  if (!/Every pull request MUST update `docs\/factory-cockpit\.html`|every PR.*docs\/factory-cockpit\.html/i.test(setupText)) {
+    errors.push("skills/jstack-mode/references/setup.md must require bootstrapped repos to enforce docs/factory-cockpit.html updates on every PR");
+  }
+  const openingPrText = readFileSync(join(SKILLS_DIR, "jstack-mode", "playbooks", "opening-a-pr.md"), "utf8");
+  if (!/Mandatory on every PR.*docs\/factory-cockpit\.html/i.test(openingPrText)) {
+    errors.push("skills/jstack-mode/playbooks/opening-a-pr.md must require updating docs/factory-cockpit.html on every PR");
+  }
   const cockpitPath = join(ROOT, "docs", "factory-cockpit.html");
   if (!existsSync(cockpitPath)) {
     errors.push("Missing dogfooded docs/factory-cockpit.html");
@@ -186,6 +209,30 @@ if (existsSync(modePath)) {
           new Script(code, { filename: "docs/factory-cockpit.html" });
         } catch (err) {
           errors.push(`Inline JS syntax error in docs/factory-cockpit.html: ${err.message}`);
+        }
+      }
+    }
+    const explainerPath = join(ROOT, "docs", "jstack-visual-explainer.html");
+    if (!existsSync(explainerPath)) {
+      errors.push("Missing docs/jstack-visual-explainer.html");
+    } else {
+      const explainerHtml = readFileSync(explainerPath, "utf8");
+      if (!explainerHtml.includes("localStorage") || !/Reset\s*\/\s*Clear/i.test(explainerHtml)) {
+        errors.push("docs/jstack-visual-explainer.html must include localStorage persistence and a Reset / Clear control");
+      }
+      if (!explainerHtml.includes("<svg")) {
+        errors.push("docs/jstack-visual-explainer.html must include inline SVG visual diagrams");
+      }
+      if (explainerHtml.includes("\u2014")) {
+        errors.push("docs/jstack-visual-explainer.html must not contain em-dash characters (U+2014); use plain punctuation");
+      }
+      for (const [, code] of explainerHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) {
+        if (code.trim()) {
+          try {
+            new Script(code, { filename: "docs/jstack-visual-explainer.html" });
+          } catch (err) {
+            errors.push(`Inline JS syntax error in docs/jstack-visual-explainer.html: ${err.message}`);
+          }
         }
       }
     }

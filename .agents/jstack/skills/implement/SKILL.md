@@ -32,6 +32,7 @@ Turn an approved design (`architect`), spec (`spec-prd`), or reproduced bug into
 
 ## Core Implementation Discipline (All Modes)
 
+0. **Verify the Pre-Implementation Approval Gate first (mandatory):** Never start editing production code for features, UI, refactors, scaffolding, or schema migrations until the user has explicitly approved a **final prototype** (`playbooks/prototype.md`) or a **final design/spec document** (`docs/specs/<slug>-prd.md`, `docs/specs/<slug>-plan.md`, ADR, or concise design spec). If neither has been approved yet, stop before editing production files, deliver the prototype or design/spec, and wait for approval. Only trivial 1-file bug fixes/typos (after reproducing root cause) or an explicit user instruction to skip the spec may proceed directly.
 1. **Read system context and code map first (when present).** Check `docs/system-context.md` (actual user load, Architecture Stage, worker/replica counts, invariants, and any registered read-only live telemetry scripts for current p95/RPS/DB sizes) and `docs/code-map.md` (module entry points and dependency edges) before grepping or choosing locking, caching, or async patterns.
 2. **Declare the proof before editing.** Name the exact command, test, or live-surface check that will prove your change works before modifying code.
 3. **Work in small verifiable units.** Land one atomic vertical slice or refactoring step, verify it passes on the real artifact, then move to the next. Never batch five unverified edits together.

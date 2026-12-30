@@ -166,7 +166,106 @@ Run in CI with `ast-grep scan --error`.
   - Reject `DROP COLUMN` / `ALTER COLUMN TYPE` without an explicit dual-write/expand-contract marker.
   - Require `ENABLE ROW LEVEL SECURITY` + tenant policy on every multi-tenant table created in `migrations/`.
 
-## 6. Wiring a New Linter Into a Repo
+---
+
+## 6. AI-Native Shift-Left Guardrail Linters & PR Gate
+
+Enforce `playbooks/ai-shift-left.md` mechanically so no AI feature ships without I/O logging, a `confidence` envelope, and a paired golden eval test.
+
+### A. Python `ast` Linter (`scripts/lint_ai_guardrails.py`)
+Rejects direct LLM SDK imports outside the repo's logged gateway (`src/ai/gateway.py`) and checks that every module under `src/ai/features/` has a paired `tests/evals/test_<name>_eval.py`:
+
+```python
+#!/usr/bin/env python3
+"""Enforce logged AI gateway usage and paired golden eval tests."""
+import ast
+import pathlib
+import sys
+
+RAW_SDK_MODULES = {"openai", "anthropic", "google.genai", "litellm"}
+ALLOWED_GATEWAY = pathlib.Path("src/ai/gateway.py")
+ERRORS: list[str] = []
+
+for py in pathlib.Path("src").rglob("*.py"):
+    if py == ALLOWED_GATEWAY:
+        continue
+    tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if any(alias.name == m or alias.name.startswith(f"{m}.") for m in RAW_SDK_MODULES):
+                    ERRORS.append(
+                        f"{py}:{node.lineno}:AI-GATEWAY-001: Direct LLM SDK import `{alias.name}` "
+                        "bypasses I/O + confidence logging -> call `invoke_ai(...)` from `src.ai.gateway`."
+                    )
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if any(node.module == m or node.module.startswith(f"{m}.") for m in RAW_SDK_MODULES):
+                ERRORS.append(
+                    f"{py}:{node.lineno}:AI-GATEWAY-001: Direct LLM SDK import `{node.module}` "
+                    "bypasses I/O + confidence logging -> call `invoke_ai(...)` from `src.ai.gateway`."
+                )
+
+features_dir = pathlib.Path("src/ai/features")
+if features_dir.exists():
+    for py in features_dir.glob("*.py"):
+        if py.name == "__init__.py":
+            continue
+        expected_eval = pathlib.Path("tests/evals") / f"test_{py.stem}_eval.py"
+        if not expected_eval.exists():
+            ERRORS.append(
+                f"{py}:1:AI-EVAL-002: AI feature `{py.stem}` has no paired golden eval test "
+                f"-> create `{expected_eval}` with golden dataset before merging."
+            )
+
+for err in ERRORS:
+    print(err)
+raise SystemExit(1 if ERRORS else 0)
+```
+
+### B. TypeScript (`ast-grep` YAML + ESLint)
+Ban raw LLM SDK imports outside `src/ai/gateway.ts` and require `ConfidenceEnvelope(...)` on AI output schemas:
+
+```yaml
+# .ast-grep/rules/no-raw-llm-sdk-import.yml
+id: no-raw-llm-sdk-import
+language: typescript
+severity: error
+files: ["src/**/*.ts"]
+ignores: ["src/ai/gateway.ts"]
+message: "Direct LLM SDK import bypasses I/O + confidence logging -> route through `invokeAI` in `src/ai/gateway.ts`."
+rule:
+  any:
+    - pattern: import $$$ from "openai"
+    - pattern: import $$$ from "@anthropic-ai/sdk"
+    - pattern: import $$$ from "@google/genai"
+```
+
+```js
+// eslint.config.js snippet — ban raw LLM SDK imports outside src/ai/gateway.ts
+{
+  files: ["src/**/*.ts"],
+  ignores: ["src/ai/gateway.ts"],
+  rules: {
+    "no-restricted-imports": ["error", {
+      paths: [
+        { name: "openai", message: "Use invokeAI() from src/ai/gateway.ts for mandatory I/O + confidence logging." },
+        { name: "@anthropic-ai/sdk", message: "Use invokeAI() from src/ai/gateway.ts for mandatory I/O + confidence logging." },
+        { name: "@google/genai", message: "Use invokeAI() from src/ai/gateway.ts for mandatory I/O + confidence logging." },
+      ],
+    }],
+  },
+}
+```
+
+### C. AI-Native PR Verification Checklist
+Every PR adding or changing an ML model, LLM task, workflow, or agent must prove:
+1. **Lowest Viable Tier (`L0 → L4`):** Explains why lower tiers (deterministic code / classical ML) cannot meet the golden eval bar.
+2. **Eval-First Proof:** Includes versioned golden `(input, expected_output)` cases (`evals/<feature>/golden.jsonl`) passing above cutoff in CI.
+3. **Mandatory Telemetry & Confidence:** Uses the logged gateway emitting `ai_invocation_log` + `confidence: 0..1` + `user_outcome_event` with PII scrubbing.
+
+---
+
+## 7. Wiring a New Linter Into a Repo
 
 1. Place the script under `scripts/` (or `.ast-grep/rules/`).
 2. Add a small test script verifying 1 failing fixture (exits non-zero) and 1 passing fixture (exits `0`).

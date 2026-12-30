@@ -49,11 +49,35 @@ Inspect the active repository and offer only what is genuinely missing (skip sil
 
 1. **Product Strategy Philosophy (`docs/psp/` or `PSP.md`):**
    *"This repo has no Product Strategy Philosophy yet. Want to create `docs/psp/` using `product-strategy-philosophy` so features, PRDs, and PRs align automatically?"*
-2. **Concise Repo Map (`AGENTS.md`) + Agent Context & Code Map (`docs/system-context.md`, `docs/code-map.md`):**
-   *"Want a concise (~80-line) `AGENTS.md` paired with a short `docs/system-context.md` (user load, production workers/replicas, invariants) and auto-generated `docs/code-map.md` via `system-atlas` (`CONTEXT-MAP`)?"*
+2. **Concise Repo Map (`AGENTS.md`) + Agent Context & Code Map (`docs/system-context.md`, `docs/code-map.md`) + Factory Cockpit (`docs/factory-cockpit.html`):**
+   *"Want a concise (~80-line) `AGENTS.md` (configured to always use `jstack` by default unless you say otherwise, and enforcing a `docs/factory-cockpit.html` update on every PR) paired with `docs/system-context.md`, auto-generated `docs/code-map.md`, and `docs/factory-cockpit.html` via `system-atlas`?"*
 3. **App Verification Harness (`verify-<app>`):**
    *"Want to generate a project-local verification skill and user-POV feature map using `verify` (`CREATE-HARNESS`)?"*
 4. **Ephemeral Cloud Dev Environment (`infra/cde/`):**
    *"Want to scaffold a cloud-agnostic Terraform/OpenTofu CDE using `cloud-dev-env` so agents can boot and verify the full stack remotely?"*
 5. **Formal Verification (only for concurrency/state-machine/protocol repos):**
    *"Want to formally verify a critical invariant using `formal-verification`?"*
+
+---
+
+## 4. Required Directives in Every Bootstrapped `AGENTS.md`
+
+Whenever bootstrapping a repository's `AGENTS.md`, always include these two non-negotiable directives (and wire the matching CI check into `.github/workflows/`):
+
+```markdown
+## Default Operating Mode (`jstack`)
+- **Always use `jstack` (`jstack-mode`) by default on every task in this repository unless the user explicitly says not to.**
+- **Enforce `docs/factory-cockpit.html` on every PR:** Every pull request MUST update `docs/factory-cockpit.html` (`system-atlas` `BRIEF` + `VISUAL-EXPLAINER`) before opening/merging; CI fails any PR that does not modify `docs/factory-cockpit.html`.
+```
+
+Drop-in GitHub Actions PR gate (add to the repo's PR validation workflow):
+
+```yaml
+      - name: Enforce docs/factory-cockpit.html update on every PR
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qx "docs/factory-cockpit.html" || {
+            echo "::error::Every PR must update docs/factory-cockpit.html (system-atlas BRIEF + VISUAL-EXPLAINER)."
+            exit 1
+          }
+```

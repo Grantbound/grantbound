@@ -37,4 +37,5 @@
 - **Auto-generated Code Map:** [`code-map.md`](code-map.md) (regenerate via `python3 -B skills/system-atlas/scripts/gather_facts.py --repo . --mode codemap --out docs/code-map.md`)
 - **Product Strategy:** [`../PSP.md`](../PSP.md)
 - **Visual Human Cockpit:** [`factory-cockpit.html`](factory-cockpit.html)
+- **Visual System Explainer:** [`jstack-visual-explainer.html`](jstack-visual-explainer.html)
 - **ADE Capability Matrix:** [`harness/README.md`](harness/README.md)

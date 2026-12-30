@@ -40,6 +40,8 @@ Read [`references/telemetry-providers.md`](references/telemetry-providers.md) be
 3. **Define SLIs, SLOs, and burn-rate alerts:**
    - Record latency (`p95`, `p99`), availability (5xx ratio), and freshness/queue-lag budgets in `docs/system-context.md` (see [`references/slos-and-progressive-delivery.md`](references/slos-and-progressive-delivery.md)).
    - Alert on **user-visible symptoms** (error-budget burn rate, sustained 5xx, dead-letter queue growth, p99 breach), not noisy single-host CPU spikes.
+4. **AI I/O, confidence & user-outcome telemetry (AI-enabled products):**
+   - Route every ML, LLM task, workflow, and agent step through a single logged wrapper emitting PII-scrubbed `ai_invocation_log` records (inputs, outputs, tool trajectory, `confidence: 0..1`, tier `L0–L4`, latency/cost) joined via `trace_id` to `user_outcome_event` records (`accepted`, `edited`, `rejected`, `abandoned`) and structured deterministic exceptions. See [`../llm-agent-architect/references/shift-left-and-distillation.md`](../llm-agent-architect/references/shift-left-and-distillation.md).
 
 ---
 
@@ -57,6 +59,10 @@ Turn live production error bursts, slow endpoints, or alarm triggers into ground
 3. **Emit a structured Incident Report:**
    - Instantiate [`templates/incident-report-template.md`](templates/incident-report-template.md) at `docs/incidents/INC-NNN-<slug>.md` (or gitignored `.audit/incident-<slug>.md` during early triage).
    - Include: severity (`SEV-1`..`SEV-4`), customer impact, exact provider query/permalink, error count & affected endpoints/routes, p95/p99 delta, suspected release SHA/PR, top stack trace (redacted), and immediate containment options (rollback, feature-flag kill switch, or hotfix).
+4. **Autonomous Error-to-Incident & Low-Confidence Analysis Job (Scheduled):**
+   - Run a scheduled read-only job over deterministic exception logs and `ai_invocation_log` confidence drops.
+   - Group recurring deterministic exceptions (count ≥ threshold or new fingerprint) and emit ready-to-triage Incident Reports or GitHub bug issues with reproduction context so coding agents can execute `playbooks/bug-fix.md` without waiting for manual ticket filing.
+   - Route sustained low-confidence or high-override AI features to the HITL curation and shift-left distillation jobs (`../llm-agent-architect/references/shift-left-and-distillation.md`).
 
 ---
 

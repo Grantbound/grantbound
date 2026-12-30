@@ -18,6 +18,7 @@ Load these when working on the corresponding pillar. Each is self-contained.
 | [`references/tool-calling.md`](references/tool-calling.md) | Designing tool schemas, strict structured outputs, reasoning-model loops, deferred tool search, sandboxed harnesses, MCP 2026-07-28, agentic security |
 | [`references/memory-state.md`](references/memory-state.md) | Managing context windows, context rot, prompt caching, compaction, filesystem working memory, STM/LTM, durable checkpoints |
 | [`references/observability-evals.md`](references/observability-evals.md) | OTel GenAI tracing, metrics, trajectory evals, `pass@k` / `pass^k`, sandbox graders, LLM-as-judge, HITL gates |
+| [`references/shift-left-and-distillation.md`](references/shift-left-and-distillation.md) | L0–L4 compute escalation ladder, eval-first contracts, confidence envelopes, I/O + user-outcome JSON schemas, and shift-left distillation / HITL curation jobs |
 
 ---
 

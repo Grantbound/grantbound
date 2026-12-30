@@ -39,6 +39,7 @@ Both [`.claude-plugin/plugin.json`](./.claude-plugin/plugin.json) and [`.cursor-
 
 Instead of noisy auto-generated file-count dumps or empty tables, [`system-atlas`](./skills/system-atlas/SKILL.md) pairs a read-only fact collector (`gather_facts.py`) with **agent-authored editorial single-HTML briefs**:
 
+- **Interactive Visual System Map ([`docs/jstack-visual-explainer.html`](./docs/jstack-visual-explainer.html)):** Zero-server, offline-ready visual explainer of `jstack` as a whole (animated 7-stage factory loop with Play/Pause tour, live Execution-DAG Concurrency & Gantt Simulator, 4 visual lifecycle blueprints for Prod Ops/DB/API/Release, and an interactive 23-skill constellation graph).
 - **Per-Repo Architecture & Factory Brief (`docs/factory-cockpit.html`):** See the live brief for this repo at [`docs/factory-cockpit.html`](./docs/factory-cockpit.html). Open directly via `file://` to inspect how the system actually works (real flow diagrams & trade-offs), plain-English recent updates, active lints/suppressions & honest gaps, a 1-click Skill & Playbook Launcher, and a `localStorage`-persisted **2 AM Ownership Audit** with Reset/Clear. Updated only on meaningful architectural, functional, or guardrail PRs.
 - **Per-PR Interactive Review Surface (`.audit/pr-<slug>-review.html`, gitignored):** Replaces line-by-line boilerplate diff skimming with touched boundaries, executed proofs, screenshots, and `Accept / Shift Left / Block` assumption triage with 1-click verdict export.
 
@@ -65,7 +66,7 @@ Instead of noisy auto-generated file-count dumps or empty tables, [`system-atlas
 
 | Skill | Purpose & Modes |
 |---|---|
-| [`jstack-mode`](./skills/jstack-mode/SKILL.md) | Unified PM + Architecture + Engineering + DevOps + Production Ops + Factory router, **PSP-first gate**, Main-Agent-First Execution-DAG concurrency rules, 30 principles (`principles/`), 23 playbooks (`playbooks/`), setup & help. |
+| [`jstack-mode`](./skills/jstack-mode/SKILL.md) | Unified PM + Architecture + Engineering + DevOps + Production Ops + Factory router, **PSP-first gate**, Main-Agent-First Execution-DAG concurrency rules, 31 principles (`principles/`), 24 playbooks (`playbooks/`), setup & help. |
 | [`product-strategy-philosophy`](./skills/product-strategy-philosophy/SKILL.md) | `CREATE`, `APPLY` (L0→L3 Abstraction Laddering, 5-way Verdict + Tech Credit), and `EVOLVE & AUDIT` (PDRs, Assumptions Register, Codebase Drift Audit). |
 | [`spec-prd`](./skills/spec-prd/SKILL.md) | `REFRAME` (domain vocabulary), `SHARPEN` (prompt deepening), `SPEC` (PSP-aligned vertical-slice SDD PRD, `feature_list.json`, independent Holdout Scenarios), and `PLAN` (visual Mermaid Execution DAG + Concurrency Table). |
 | [`ai-native-organization`](./skills/ai-native-organization/SKILL.md) | 5-Step AI Maturity Ladder, 11 Swappable Software Factory Primitives, Process Power redesign, system-layer security, bifurcated FinOps, and 25 company case studies. |

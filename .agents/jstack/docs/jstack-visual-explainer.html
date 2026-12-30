@@ -1,0 +1,1253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>jstack Visual Explainer: Interactive AI Software Factory</title>
+  <style>
+    :root {
+      --background: #f6f6f3;
+      --card: #ffffff;
+      --content: #f0f0ec;
+      --foreground: #18181b;
+      --muted-foreground: #52525b;
+      --placeholder: #71717a;
+      --border: #dcdcd6;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --secondary: #e4e4e7;
+      --secondary-foreground: #18181b;
+      --success: #15803d;
+      --warning: #b45309;
+      --error: #b91c1c;
+      --chart-1: #1d4ed8;
+      --chart-2: #0f766e;
+      --chart-3: #9a3412;
+      --chart-4: #b45309;
+      --chart-5: #0369a1;
+      --chart-6: #15803d;
+    }
+    [data-theme="dark"] {
+      --background: #10100f;
+      --card: #181817;
+      --content: #222220;
+      --foreground: #f4f4f2;
+      --muted-foreground: #a1a1aa;
+      --placeholder: #71717a;
+      --border: #2e2e2b;
+      --primary: #60a5fa;
+      --primary-foreground: #0b1220;
+      --secondary: #27272a;
+      --secondary-foreground: #f4f4f2;
+      --success: #4ade80;
+      --warning: #fbbf24;
+      --error: #f87171;
+      --chart-1: #60a5fa;
+      --chart-2: #2dd4bf;
+      --chart-3: #fb923c;
+      --chart-4: #fbbf24;
+      --chart-5: #38bdf8;
+      --chart-6: #4ade80;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--background);
+      color: var(--foreground);
+      font-family: "Avenir Next", "Helvetica Neue", "Segoe UI", Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    code, .mono { font-family: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 16px 20px 32px; display: flex; flex-direction: column; gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .subcard { background: var(--content); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .stack-sm { display: flex; flex-direction: column; gap: 8px; }
+    .stack-md { display: flex; flex-direction: column; gap: 14px; }
+    .row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .tabs { display: flex; gap: 8px; overflow-x: auto; white-space: nowrap; padding-top: 10px; border-top: 1px solid var(--border); }
+    .btn {
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--content);
+      color: var(--foreground);
+      cursor: pointer;
+      transition: opacity 150ms ease, background 150ms ease, border-color 150ms ease;
+    }
+    .btn:hover { opacity: 0.88; }
+    .btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .btn-primary,
+    .tab-btn[aria-selected="true"],
+    .pill-btn[aria-pressed="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+      font-weight: 600;
+    }
+    .btn-outline-primary {
+      border-color: var(--primary);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--content);
+      color: var(--muted-foreground);
+    }
+    .badge-ok { color: var(--success); font-weight: 600; }
+    .chip {
+      display: inline-block;
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+    }
+    .chip-hi { border-color: var(--primary); color: var(--primary); font-weight: 600; }
+    .title { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+    .h2 { margin: 0; font-size: 16px; font-weight: 650; }
+    .h3 { margin: 0; font-size: 14px; font-weight: 650; }
+    .muted { margin: 0; font-size: 12px; color: var(--muted-foreground); }
+    .svg-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--content); padding: 12px; }
+    .svg-canvas { width: 100%; min-width: 740px; height: auto; display: block; }
+    .svg-constellation { width: 100%; min-width: 480px; height: auto; display: block; }
+    .svg-gantt { width: 100%; min-width: 420px; height: auto; display: block; }
+    .grid-2 { display: grid; grid-template-columns: 1fr; gap: 12px; }
+    .grid-split { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
+    @media (min-width: 768px) {
+      .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (min-width: 960px) {
+      .grid-split { grid-template-columns: 3fr 2fr; }
+    }
+    .table-wrap { width: 100%; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
+    th, td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted-foreground); font-weight: 600; }
+    .t-ok { color: var(--success); font-weight: 600; }
+    .t-warn { color: var(--warning); font-weight: 600; }
+    .t-err { color: var(--error); font-weight: 600; }
+    .t-pri { color: var(--primary); font-weight: 600; }
+    .search-input {
+      font: inherit;
+      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--content);
+      color: var(--foreground);
+      width: 196px;
+    }
+    .search-input::placeholder { color: var(--placeholder); }
+    .gauge-track { width: 100%; height: 8px; border-radius: 4px; background: var(--card); border: 1px solid var(--border); overflow: hidden; }
+    .gauge-fill { height: 100%; border-radius: 4px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .svg-hit { cursor: pointer; transition: opacity 180ms ease, filter 180ms ease; }
+    .svg-hit:hover { filter: brightness(1.06); }
+    .svg-hit:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .svg-edge { transition: opacity 200ms ease, stroke-width 200ms ease; }
+    .dash-flow { stroke-dasharray: 7 5; animation: dashMove 1.4s linear infinite; }
+    @keyframes dashMove { to { stroke-dashoffset: -24; } }
+    .pulse-ring { animation: ringPulse 2.2s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+    @keyframes ringPulse { 0% { opacity: 0.7; transform: scale(1); } 100% { opacity: 0; transform: scale(1.22); } }
+    @media (prefers-reduced-motion: reduce) {
+      .dash-flow, .pulse-ring { animation: none; }
+      .svg-hit, .svg-edge, .btn { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+
+    <!-- Header & Primary Tabs -->
+    <header class="card stack-md">
+      <div class="row-between">
+        <div class="row">
+          <svg viewBox="0 0 44 44" width="40" height="40" role="img" aria-label="jstack emblem">
+            <rect x="2" y="2" width="40" height="40" rx="10" fill="var(--content)" stroke="var(--primary)" stroke-width="2"></rect>
+            <path d="M 12 16 L 22 10 L 32 16 L 22 22 Z" fill="var(--primary)" opacity="0.9"></path>
+            <path d="M 12 23 L 22 29 L 32 23" fill="none" stroke="var(--chart-2)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
+            <path d="M 12 29 L 22 35 L 32 29" fill="none" stroke="var(--success)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+          <div>
+            <div class="row">
+              <h1 class="title">jstack Visual System Map</h1>
+              <span class="badge badge-ok mono">23 Skills · 23 Playbooks · 30 Principles</span>
+            </div>
+            <p class="muted">Zero-server interactive explainer across 7 ADEs: Strategy, Execution-DAG Concurrency, Safe Shipping &amp; Post-Deploy Ops</p>
+          </div>
+        </div>
+        <div class="row">
+          <button id="btn-theme" type="button" class="btn">Toggle Theme</button>
+          <button id="btn-reset" type="button" class="btn">Reset / Clear State</button>
+        </div>
+      </div>
+
+      <nav role="tablist" aria-label="Visual Explainer Views" class="tabs">
+        <button role="tab" id="tab-loop" aria-selected="true" aria-controls="panel-loop" type="button" class="btn tab-btn">1. Animated Factory Loop</button>
+        <button role="tab" id="tab-dag" aria-selected="false" aria-controls="panel-dag" type="button" class="btn tab-btn">2. Concurrency &amp; Gantt Simulator</button>
+        <button role="tab" id="tab-ops" aria-selected="false" aria-controls="panel-ops" type="button" class="btn tab-btn">3. Visual Lifecycle Diagrams (4)</button>
+        <button role="tab" id="tab-constellation" aria-selected="false" aria-controls="panel-constellation" type="button" class="btn tab-btn">4. Skill Constellation Map (23+23)</button>
+      </nav>
+    </header>
+
+    <!-- TAB 1: ANIMATED 7-STAGE FACTORY LOOP -->
+    <section id="panel-loop" role="tabpanel" aria-labelledby="tab-loop" class="card stack-md">
+      <div class="row-between">
+        <div>
+          <h2 class="h2">How Work Moves Through jstack</h2>
+          <p class="muted">Click any illustrated station or press Play to watch work travel across all 7 stages and 3 Human Interrupt Gates.</p>
+        </div>
+        <div class="row">
+          <button id="loop-play" type="button" class="btn btn-primary">Play Tour</button>
+          <button id="loop-prev" type="button" class="btn">Prev</button>
+          <span id="loop-counter" class="badge mono">1 / 7</span>
+          <button id="loop-next" type="button" class="btn">Next</button>
+          <button id="loop-all" type="button" class="btn">Full Map</button>
+        </div>
+      </div>
+
+      <div class="svg-wrap">
+        <svg id="factory-svg" viewBox="0 0 1000 390" class="svg-canvas" role="img" aria-label="Animated 7-stage jstack factory diagram with human interrupt gates">
+          <defs>
+            <marker id="arr-dim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)"></path>
+            </marker>
+            <marker id="arr-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"></path>
+            </marker>
+          </defs>
+
+          <rect x="14" y="14" width="972" height="154" rx="14" fill="var(--card)" opacity="0.4" stroke="var(--border)" stroke-dasharray="4 4"></rect>
+          <text x="28" y="34" fill="var(--muted-foreground)" font-size="12" font-weight="600">THINK, DESIGN &amp; BUILD LANE (MAIN AGENT + ARENA SCOUTS)</text>
+
+          <rect x="14" y="216" width="972" height="158" rx="14" fill="var(--card)" opacity="0.4" stroke="var(--border)" stroke-dasharray="4 4"></rect>
+          <text x="28" y="362" fill="var(--muted-foreground)" font-size="12" font-weight="600">PROVE, RELEASE, OPERATE &amp; SHIFT-LEFT IMMUNITY LANE</text>
+
+          <path id="f-edge-0" class="svg-edge" d="M 222 102 L 268 102" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#arr-dim)" />
+          <path id="f-edge-1" class="svg-edge" d="M 476 102 L 522 102" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#arr-dim)" />
+          <path id="f-edge-2" class="svg-edge" d="M 730 102 L 776 102" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#arr-dim)" />
+          <path id="f-edge-3" class="svg-edge" d="M 880 156 L 880 228" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#arr-dim)" />
+          <path id="f-edge-4" class="svg-edge" d="M 776 286 L 680 286" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#arr-dim)" />
+          <path id="f-edge-5" class="svg-edge" d="M 420 286 L 348 286" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#arr-dim)" />
+          <path id="f-edge-6" class="svg-edge" d="M 118 232 L 118 158" fill="none" stroke="var(--success)" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#arr-hi)" />
+
+          <circle id="factory-packet" r="6" cx="118" cy="102" fill="var(--primary)"></circle>
+
+          <!-- Human Interrupt Gate Badges -->
+          <g transform="translate(499, 72)">
+            <rect x="-32" y="-12" width="64" height="22" rx="11" fill="var(--warning)" opacity="0.2" stroke="var(--warning)" stroke-width="1.5"></rect>
+            <text x="0" y="3" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">GATE 1</text>
+          </g>
+          <g transform="translate(728, 256)">
+            <rect x="-32" y="-12" width="64" height="22" rx="11" fill="var(--warning)" opacity="0.2" stroke="var(--warning)" stroke-width="1.5"></rect>
+            <text x="0" y="3" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">GATE 2</text>
+          </g>
+          <g transform="translate(384, 256)">
+            <rect x="-32" y="-12" width="64" height="22" rx="11" fill="var(--error)" opacity="0.2" stroke="var(--error)" stroke-width="1.5"></rect>
+            <text x="0" y="3" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">GATE 3</text>
+          </g>
+
+          <!-- Station 1 -->
+          <g class="svg-hit" data-fstep="0" tabindex="0" role="button" aria-label="Stage 1: Strategy and Prototypes">
+            <rect x="24" y="48" width="198" height="108" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="2"></rect>
+            <circle cx="52" cy="78" r="16" fill="var(--chart-1)" opacity="0.16"></circle>
+            <circle cx="52" cy="78" r="9" fill="none" stroke="var(--chart-1)" stroke-width="1.8"></circle>
+            <polygon points="52,71 55,78 52,85 49,78" fill="var(--chart-1)"></polygon>
+            <text x="76" y="73" fill="var(--muted-foreground)" font-size="12" font-weight="700">01 · STRATEGY</text>
+            <text x="76" y="92" fill="var(--foreground)" font-size="14" font-weight="700">PSP &amp; Mockups</text>
+            <text x="38" y="121" fill="var(--muted-foreground)" font-size="12">Anti-Goals · L0-L3 Triage</text>
+            <text x="38" y="140" fill="var(--muted-foreground)" font-size="12">3-Variant Single HTML</text>
+          </g>
+
+          <!-- Station 2 -->
+          <g class="svg-hit" data-fstep="1" tabindex="0" role="button" aria-label="Stage 2: Spec and Execution DAG">
+            <rect x="272" y="48" width="204" height="108" rx="12" fill="var(--card)" stroke="var(--chart-2)" stroke-width="2"></rect>
+            <circle cx="300" cy="78" r="16" fill="var(--chart-2)" opacity="0.16"></circle>
+            <circle cx="294" cy="78" r="3" fill="var(--chart-2)"></circle>
+            <circle cx="306" cy="72" r="3" fill="var(--chart-2)"></circle>
+            <circle cx="306" cy="84" r="3" fill="var(--chart-2)"></circle>
+            <path d="M 297 77 L 303 73 M 297 79 L 303 83" stroke="var(--chart-2)" stroke-width="1.8"></path>
+            <text x="324" y="73" fill="var(--muted-foreground)" font-size="12" font-weight="700">02 · SPEC &amp; DAG</text>
+            <text x="324" y="92" fill="var(--foreground)" font-size="14" font-weight="700">Vertical Slices</text>
+            <text x="286" y="121" fill="var(--muted-foreground)" font-size="12">Mermaid Concurrency DAG</text>
+            <text x="286" y="140" fill="var(--muted-foreground)" font-size="12">Holdouts + feature_list</text>
+          </g>
+
+          <!-- Station 3 -->
+          <g class="svg-hit" data-fstep="2" tabindex="0" role="button" aria-label="Stage 3: Architecture, Data and APIs">
+            <rect x="526" y="48" width="204" height="108" rx="12" fill="var(--card)" stroke="var(--chart-3)" stroke-width="2"></rect>
+            <circle cx="554" cy="78" r="16" fill="var(--chart-3)" opacity="0.16"></circle>
+            <ellipse cx="554" cy="72" rx="8" ry="3.5" fill="none" stroke="var(--chart-3)" stroke-width="1.8"></ellipse>
+            <path d="M 546 72 L 546 84 C 546 86 562 86 562 84 L 562 72" fill="none" stroke="var(--chart-3)" stroke-width="1.8"></path>
+            <text x="578" y="73" fill="var(--muted-foreground)" font-size="12" font-weight="700">03 · DESIGN</text>
+            <text x="578" y="92" fill="var(--foreground)" font-size="14" font-weight="700">Arch, DB &amp; API</text>
+            <text x="540" y="121" fill="var(--muted-foreground)" font-size="12">MICRO/SYSTEM + ADRs</text>
+            <text x="540" y="140" fill="var(--muted-foreground)" font-size="12">Migrations + Contracts</text>
+          </g>
+
+          <!-- Station 4 -->
+          <g class="svg-hit" data-fstep="3" tabindex="0" role="button" aria-label="Stage 4: Main Agent Build and ARENA Scouts">
+            <rect x="780" y="48" width="194" height="108" rx="12" fill="var(--card)" stroke="var(--chart-4)" stroke-width="2"></rect>
+            <circle cx="808" cy="78" r="16" fill="var(--chart-4)" opacity="0.16"></circle>
+            <path d="M 802 74 L 806 78 L 802 82 M 809 82 L 815 82" fill="none" stroke="var(--chart-4)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+            <text x="832" y="73" fill="var(--muted-foreground)" font-size="12" font-weight="700">04 · BUILD</text>
+            <text x="832" y="92" fill="var(--foreground)" font-size="14" font-weight="700">Main Agent</text>
+            <text x="794" y="121" fill="var(--muted-foreground)" font-size="12">implement + OTel/Sentry</text>
+            <text x="794" y="140" fill="var(--muted-foreground)" font-size="12">ARENA CDE Option Scouts</text>
+          </g>
+
+          <!-- Station 5 -->
+          <g class="svg-hit" data-fstep="4" tabindex="0" role="button" aria-label="Stage 5: Verification and Quality Gate">
+            <rect x="780" y="232" width="194" height="108" rx="12" fill="var(--card)" stroke="var(--chart-5)" stroke-width="2"></rect>
+            <circle cx="808" cy="262" r="16" fill="var(--chart-5)" opacity="0.16"></circle>
+            <path d="M 808 253 L 816 256 L 816 263 C 816 267 812 270 808 272 C 804 270 800 267 800 263 L 800 256 Z" fill="none" stroke="var(--chart-5)" stroke-width="1.8"></path>
+            <path d="M 804 262 L 807 265 L 813 259" fill="none" stroke="var(--chart-5)" stroke-width="1.8" stroke-linecap="round"></path>
+            <text x="832" y="257" fill="var(--muted-foreground)" font-size="12" font-weight="700">05 · PROVE</text>
+            <text x="832" y="276" fill="var(--foreground)" font-size="14" font-weight="700">Verify &amp; Unslop</text>
+            <text x="794" y="305" fill="var(--muted-foreground)" font-size="12">Holdouts · INTERROGATE</text>
+            <text x="794" y="324" fill="var(--muted-foreground)" font-size="12">Security · k6 Load Tests</text>
+          </g>
+
+          <!-- Station 6 -->
+          <g class="svg-hit" data-fstep="5" tabindex="0" role="button" aria-label="Stage 6: PR Delivery and Signed Release">
+            <rect x="424" y="232" width="250" height="108" rx="12" fill="var(--card)" stroke="var(--chart-6)" stroke-width="2"></rect>
+            <circle cx="452" cy="262" r="16" fill="var(--chart-6)" opacity="0.16"></circle>
+            <rect x="445" y="261" width="14" height="10" rx="2" fill="none" stroke="var(--chart-6)" stroke-width="1.8"></rect>
+            <path d="M 448 261 L 448 257 C 448 254 456 254 456 257 L 456 261" fill="none" stroke="var(--chart-6)" stroke-width="1.8"></path>
+            <text x="476" y="257" fill="var(--muted-foreground)" font-size="12" font-weight="700">06 · SHIP &amp; SIGN</text>
+            <text x="476" y="276" fill="var(--foreground)" font-size="14" font-weight="700">CAS Merge &amp; Release</text>
+            <text x="438" y="305" fill="var(--muted-foreground)" font-size="12">SHA Fence · range-diff · PR HTML</text>
+            <text x="438" y="324" fill="var(--muted-foreground)" font-size="12">SemVer · SBOM · SLSA · Canary</text>
+          </g>
+
+          <!-- Station 7 -->
+          <g class="svg-hit" data-fstep="6" tabindex="0" role="button" aria-label="Stage 7: Prod Ops and Compound Shift Left">
+            <rect x="24" y="232" width="320" height="108" rx="12" fill="var(--card)" stroke="var(--primary)" stroke-width="2"></rect>
+            <circle cx="52" cy="262" r="16" fill="var(--primary)" opacity="0.16"></circle>
+            <path d="M 41 262 L 46 262 L 49 255 L 54 269 L 57 262 L 63 262" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+            <text x="76" y="257" fill="var(--primary)" font-size="12" font-weight="700">07 · OPERATE &amp; COMPOUND</text>
+            <text x="76" y="276" fill="var(--foreground)" font-size="14" font-weight="700">Prod Ops, Atlas &amp; Shift Left</text>
+            <text x="38" y="305" fill="var(--muted-foreground)" font-size="12">Sentry/CloudWatch -> Incident Report -> Rollback</text>
+            <text x="38" y="324" fill="var(--muted-foreground)" font-size="12">Postmortem -> compound Lint/Alert + Cockpit</text>
+          </g>
+
+          <text x="130" y="198" fill="var(--success)" font-size="12" font-weight="700">Shift-Left Feedback</text>
+        </svg>
+      </div>
+
+      <div id="loop-visual-strip" class="grid-2"></div>
+    </section>
+
+    <!-- TAB 2: CONCURRENCY & LIVE GANTT SIMULATOR -->
+    <section id="panel-dag" role="tabpanel" aria-labelledby="tab-dag" hidden class="stack-md">
+      <div class="card stack-md">
+        <div class="row-between">
+          <div>
+            <h2 class="h2">Live Concurrency &amp; Gantt Simulator (Python Mental Model)</h2>
+            <p class="muted">Compare Serial, ARENA Scouts, and Explicit Opt-In SWARM across wall-clock time, context hotness, and coordination cost.</p>
+          </div>
+          <div class="row">
+            <button data-dag="serial" aria-pressed="true" type="button" class="btn pill-btn">1. Serial (Default)</button>
+            <button data-dag="arena" aria-pressed="false" type="button" class="btn pill-btn">2. ARENA Scouts</button>
+            <button data-dag="swarm" aria-pressed="false" type="button" class="btn pill-btn">3. Opt-In SWARM</button>
+            <button id="dag-replay" type="button" class="btn btn-outline-primary">Replay Flow</button>
+          </div>
+        </div>
+
+        <div class="svg-wrap">
+          <svg id="dag-svg" viewBox="0 0 980 286" class="svg-canvas" role="img" aria-label="Interactive Execution DAG diagram">
+            <defs>
+              <marker id="d-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)"></path>
+              </marker>
+              <marker id="d-arr-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"></path>
+              </marker>
+            </defs>
+
+            <path id="de-12" class="svg-edge" d="M 164 150 L 204 150" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#d-arr)" />
+            <path id="de-arena" class="svg-edge" d="M 284 108 L 284 74" fill="none" stroke="var(--warning)" stroke-width="2.5" stroke-dasharray="5 3" marker-end="url(#d-arr)" />
+            <path id="de-23" class="svg-edge" d="M 366 136 L 424 66" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#d-arr)" />
+            <path id="de-24" class="svg-edge" d="M 366 150 L 424 150" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#d-arr)" />
+            <path id="de-25" class="svg-edge" d="M 366 164 L 424 234" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#d-arr)" />
+            <path id="de-36" class="svg-edge" d="M 618 66 L 674 136" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#d-arr)" />
+            <path id="de-46" class="svg-edge" d="M 618 150 L 674 150" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#d-arr)" />
+            <path id="de-56" class="svg-edge" d="M 618 234 L 674 164" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#d-arr)" />
+            <path id="de-67" class="svg-edge" d="M 812 150 L 844 150" fill="none" stroke="var(--muted-foreground)" stroke-width="2.5" marker-end="url(#d-arr)" />
+
+            <g class="svg-hit" data-dnode="arena" tabindex="0" role="button" aria-label="ARENA Disposable CDE Option Scouts">
+              <rect x="176" y="12" width="218" height="58" rx="12" fill="var(--card)" stroke="var(--warning)" stroke-width="2" stroke-dasharray="5 3"></rect>
+              <circle cx="200" cy="41" r="10" fill="var(--warning)" opacity="0.2"></circle>
+              <text x="200" y="45" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">5x</text>
+              <text x="218" y="34" fill="var(--warning)" font-size="12" font-weight="700">ARENA SCOUT CDEs</text>
+              <text x="218" y="54" fill="var(--muted-foreground)" font-size="12">Full-flow test · 0 repo writes</text>
+            </g>
+
+            <g class="svg-hit" data-dnode="c1" tabindex="0" role="button" aria-label="Chunk 1 Schema and Types">
+              <rect x="18" y="110" width="144" height="80" rx="10" fill="var(--card)" stroke="var(--primary)" stroke-width="2"></rect>
+              <text x="30" y="132" fill="var(--primary)" font-size="12" font-weight="700">C1 · SERIAL</text>
+              <text x="30" y="154" fill="var(--foreground)" font-size="14" font-weight="700">Schema &amp; API</text>
+              <text x="30" y="174" fill="var(--muted-foreground)" font-size="12">Freeze contracts</text>
+            </g>
+
+            <g class="svg-hit" data-dnode="c2" tabindex="0" role="button" aria-label="Chunk 2 Core Domain">
+              <rect x="206" y="110" width="158" height="80" rx="10" fill="var(--card)" stroke="var(--primary)" stroke-width="2"></rect>
+              <text x="218" y="132" fill="var(--primary)" font-size="12" font-weight="700">C2 · SERIAL</text>
+              <text x="218" y="154" fill="var(--foreground)" font-size="14" font-weight="700">Core Domain</text>
+              <text x="218" y="174" fill="var(--muted-foreground)" font-size="12">Hot context window</text>
+            </g>
+
+            <g class="svg-hit" data-dnode="c3" tabindex="0" role="button" aria-label="Chunk 3 Billing API">
+              <rect x="428" y="26" width="188" height="72" rx="10" fill="var(--card)" stroke="var(--chart-2)" stroke-width="2"></rect>
+              <text id="dlbl-c3" x="440" y="48" fill="var(--chart-2)" font-size="12" font-weight="700">C3 · MAIN AGENT</text>
+              <text x="440" y="68" fill="var(--foreground)" font-size="13" font-weight="700">Billing API</text>
+              <text x="440" y="86" fill="var(--muted-foreground)" font-size="12">api/billing/**</text>
+            </g>
+            <g class="svg-hit" data-dnode="c4" tabindex="0" role="button" aria-label="Chunk 4 Admin UI">
+              <rect x="428" y="114" width="188" height="72" rx="10" fill="var(--card)" stroke="var(--chart-2)" stroke-width="2"></rect>
+              <text id="dlbl-c4" x="440" y="136" fill="var(--chart-2)" font-size="12" font-weight="700">C4 · MAIN AGENT</text>
+              <text x="440" y="156" fill="var(--foreground)" font-size="13" font-weight="700">Admin UI</text>
+              <text x="440" y="174" fill="var(--muted-foreground)" font-size="12">web/admin/**</text>
+            </g>
+            <g class="svg-hit" data-dnode="c5" tabindex="0" role="button" aria-label="Chunk 5 Webhook Worker">
+              <rect x="428" y="202" width="188" height="72" rx="10" fill="var(--card)" stroke="var(--chart-2)" stroke-width="2"></rect>
+              <text id="dlbl-c5" x="440" y="224" fill="var(--chart-2)" font-size="12" font-weight="700">C5 · MAIN AGENT</text>
+              <text x="440" y="244" fill="var(--foreground)" font-size="13" font-weight="700">Webhook Worker</text>
+              <text x="440" y="262" fill="var(--muted-foreground)" font-size="12">workers/hooks/**</text>
+            </g>
+
+            <g class="svg-hit" data-dnode="c6" tabindex="0" role="button" aria-label="Chunk 6 Join Barrier">
+              <rect x="676" y="106" width="134" height="88" rx="10" fill="var(--card)" stroke="var(--primary)" stroke-width="2"></rect>
+              <text x="688" y="128" fill="var(--primary)" font-size="12" font-weight="700">JOIN BARRIER</text>
+              <text x="688" y="150" fill="var(--foreground)" font-size="14" font-weight="700">C6 Integrate</text>
+              <text x="688" y="170" fill="var(--muted-foreground)" font-size="12">range-diff + E2E</text>
+            </g>
+
+            <g class="svg-hit" data-dnode="c7" tabindex="0" role="button" aria-label="Chunk 7 Independent SCOUT Verification">
+              <rect x="846" y="106" width="118" height="88" rx="10" fill="var(--card)" stroke="var(--success)" stroke-width="2" stroke-dasharray="5 3"></rect>
+              <text x="858" y="128" fill="var(--success)" font-size="12" font-weight="700">SCOUT QA</text>
+              <text x="858" y="150" fill="var(--foreground)" font-size="13" font-weight="700">Holdouts</text>
+              <text x="858" y="170" fill="var(--muted-foreground)" font-size="12">0 repo writes</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="grid-split">
+          <div class="subcard stack-sm">
+            <div class="row-between">
+              <span class="h3">Simulated Wall-Clock Execution Timeline</span>
+              <span id="gantt-total-badge" class="badge mono t-pri"></span>
+            </div>
+            <div style="overflow-x:auto;">
+              <svg id="gantt-svg" viewBox="0 0 560 190" class="svg-gantt" role="img" aria-label="Execution Gantt timeline chart"></svg>
+            </div>
+          </div>
+          <div class="subcard stack-md">
+            <div class="h3">Concurrency Trade-off Gauges</div>
+            <div id="dag-gauges" class="stack-sm"></div>
+            <div id="dag-inspector" class="stack-sm" style="padding-top:10px;border-top:1px solid var(--border);"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card stack-sm">
+        <h3 class="h3">Subagent Permission Matrix (skills/jstack-mode/worker.md)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Role</th>
+                <th>Reads Target Code</th>
+                <th>Writes Main Repo</th>
+                <th>Disposable CDE Spike</th>
+                <th>Depth-1 SCOUT</th>
+                <th>Nested Writer SWARM</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono"><strong>Main Agent (Default)</strong></td>
+                <td class="t-ok">YES (Direct)</td>
+                <td class="t-ok">YES</td>
+                <td class="t-ok">YES</td>
+                <td class="t-ok">YES</td>
+                <td class="t-warn">OPT-IN ONLY</td>
+              </tr>
+              <tr>
+                <td class="mono"><strong>ROLE: SCOUT</strong></td>
+                <td class="muted">Pointers / Logs only</td>
+                <td class="t-err">NEVER</td>
+                <td class="t-ok">YES (ARENA / QA)</td>
+                <td class="t-err">NEVER (Leaf)</td>
+                <td class="t-err">NEVER</td>
+              </tr>
+              <tr>
+                <td class="mono"><strong>ROLE: SLICE-OWNER</strong></td>
+                <td class="t-ok">YES (Own slice)</td>
+                <td class="t-warn">Isolated Worktree</td>
+                <td class="t-ok">YES</td>
+                <td class="t-warn">Max 2-3 (ADE fallback)</td>
+                <td class="t-err">FORBIDDEN</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 4 BESPOKE VISUAL LIFECYCLE DIAGRAMS -->
+    <section id="panel-ops" role="tabpanel" aria-labelledby="tab-ops" hidden class="card stack-md">
+      <div class="row-between">
+        <div>
+          <h2 class="h2">Four Visual Production Lifecycle Blueprints</h2>
+          <p class="muted">Switch between the 4 production engineering lifecycles to inspect their exact visual mechanics and guardrails.</p>
+        </div>
+        <div class="row" role="group" aria-label="Lifecycle diagram selector">
+          <button data-life="operate" aria-pressed="true" type="button" class="btn pill-btn">1. Prod Ops (operate)</button>
+          <button data-life="db" aria-pressed="false" type="button" class="btn pill-btn">2. DB Migrations</button>
+          <button data-life="api" aria-pressed="false" type="button" class="btn pill-btn">3. API Contracts</button>
+          <button data-life="release" aria-pressed="false" type="button" class="btn pill-btn">4. Release &amp; SBOM</button>
+        </div>
+      </div>
+
+      <div id="life-canvas" class="svg-wrap"></div>
+      <div id="life-guardrails" class="grid-2"></div>
+    </section>
+
+    <!-- TAB 4: SKILL CONSTELLATION MAP (23 SKILLS + 23 PLAYBOOKS) -->
+    <section id="panel-constellation" role="tabpanel" aria-labelledby="tab-constellation" hidden class="stack-md">
+      <div class="card stack-md">
+        <div class="row-between">
+          <div>
+            <h2 class="h2">Interactive Skill Constellation Map (23 Skills)</h2>
+            <p class="muted">Click any skill node around the jstack-mode hub to inspect its modes, connected playbooks, and repo path.</p>
+          </div>
+          <div class="row">
+            <label for="map-search" class="muted"><strong>Find</strong></label>
+            <input id="map-search" type="search" aria-label="Highlight skills or playbooks on the map" placeholder="e.g. operate, sql, arena..." class="search-input" />
+          </div>
+        </div>
+
+        <div class="grid-split">
+          <div class="svg-wrap" style="padding:8px;">
+            <svg id="constellation-svg" viewBox="0 0 640 460" class="svg-constellation" role="img" aria-label="Hub-and-spoke constellation map of all 23 jstack skills"></svg>
+          </div>
+          <div class="stack-md">
+            <div id="constellation-inspector" class="subcard stack-sm"></div>
+            <div class="subcard stack-sm">
+              <div class="h3">7 Portable ADE Targets (Single Flat Tree)</div>
+              <div class="row">
+                <span class="chip mono">Antigravity</span>
+                <span class="chip mono">Claude Code</span>
+                <span class="chip mono">Cursor</span>
+                <span class="chip mono">OpenAI Codex</span>
+                <span class="chip mono">OpenCode</span>
+                <span class="chip mono">Gemini CLI</span>
+                <span class="chip mono">Windsurf</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card stack-sm">
+        <h3 class="h3">All 23 Playbooks Grouped by Lifecycle Lane</h3>
+        <div id="playbook-lanes" class="grid-2"></div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    (function () {
+      const STORAGE_KEY = "jstack-explainer:docs:v1";
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const DEFAULTS = {
+        theme: prefersDark ? "dark" : "light",
+        tab: "loop",
+        loopStep: 0,
+        loopAll: false,
+        dagMode: "serial",
+        dagNode: "c2",
+        life: "operate",
+        skillId: "jstack-mode",
+        search: ""
+      };
+
+      function load() {
+        try {
+          const raw = window.localStorage.getItem(STORAGE_KEY);
+          return raw ? { ...DEFAULTS, ...JSON.parse(raw) } : { ...DEFAULTS };
+        } catch (_e) {
+          return { ...DEFAULTS };
+        }
+      }
+      function save() {
+        try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_e) {}
+      }
+      function esc(s) {
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      }
+
+      let state = load();
+      let tourTimer = null;
+
+      function applyTheme() {
+        document.documentElement.setAttribute("data-theme", state.theme === "dark" ? "dark" : "light");
+        document.getElementById("btn-theme").textContent = state.theme === "dark" ? "Light Mode" : "Dark Mode";
+      }
+
+      const STAGES = [
+        {
+          coord: [118, 102],
+          input: "Raw idea, user request, or UX fork",
+          action: "Check PSP Anti-Goals, run L0-to-L3 Abstraction Laddering, and build a 3-variant single-HTML prototype if UI/flow is uncertain.",
+          output: "PSP Verdict + Throwaway file:// HTML Prototype",
+          skills: ["product-strategy-philosophy", "ux-design"],
+          playbooks: ["product-strategy.md", "product-triage.md", "prototype.md"]
+        },
+        {
+          coord: [374, 102],
+          input: "Approved opportunity or chosen prototype variant",
+          action: "Write vertical-slice PRD (5-12 reqs), feature_list.json, independent Holdout Scenarios, and a Mermaid Execution DAG, then pause at Gate 1 until the user approves the final prototype or design/spec.",
+          output: "Approved Final Prototype or Spec + DAG (Gate 1)",
+          skills: ["spec-prd", "jstack-mode"],
+          playbooks: ["spec-and-scenarios.md", "multi-phase-plan.md"]
+        },
+        {
+          coord: [628, 102],
+          input: "Approved slice + docs/system-context.md + code-map.md",
+          action: "Lock MICRO/SYSTEM boundaries, ADRs, zero-downtime DB migration plans (data-lifecycle.md), and schema-first API contracts (api-contracts.md).",
+          output: "ADR + Lock-Safe Schema + OpenAPI/Proto Contract",
+          skills: ["architect", "security-auditor"],
+          playbooks: ["db-migration.md", "refactoring.md"]
+        },
+        {
+          coord: [877, 102],
+          input: "Explicitly approved final prototype or design/spec",
+          action: "Only after Gate 1 approval: Main agent writes production code via implement + OTel/Sentry wiring (trivial 1-file bug fixes may skip spec). Open forks spawn 3-5 ARENA ROLE: SCOUTs in disposable CDEs (0 repo writes).",
+          output: "Working Slice + Option Evidence Reports",
+          skills: ["implement", "orchestrate", "cloud-dev-env", "operate"],
+          playbooks: ["feature.md", "bug-fix.md", "factory-run.md"]
+        },
+        {
+          coord: [877, 286],
+          input: "Committed slice on feature branch",
+          action: "Run unslop, security-auditor, contract diffs, and live app harnesses. High-risk diffs run non-author SCOUT HOLDOUT-SCENARIOS and INTERROGATE.",
+          output: "Executed Proof Receipts + Zero Critical Slop",
+          skills: ["verify", "unslop", "formal-verification"],
+          playbooks: ["opening-a-pr.md", "performance.md", "visual-parity.md"]
+        },
+        {
+          coord: [549, 286],
+          input: "Verified PR + Per-PR Interactive HTML Review Surface",
+          action: "Check git range-diff conflict preservation, CAS squash-merge (--match-head-commit), serialized SHA-fenced deploy, SemVer, SBOM, SLSA/Sigstore, canary.",
+          output: "Signed Release + Canary Promotion (Gate 2)",
+          skills: ["communicate", "system-atlas"],
+          playbooks: ["pr-delivery.md", "release.md"]
+        },
+        {
+          coord: [184, 286],
+          input: "Live production telemetry tagged with GIT_SHA",
+          action: "Poll Sentry/CloudWatch/GCP/Datadog -> Incident Report -> stabilize/rollback (Gate 3) -> blameless postmortem -> compound SHIFT-LEFT permanent lint/test.",
+          output: "INC-NNN Report + Permanent Mechanical Guardrail",
+          skills: ["operate", "compound", "system-atlas", "investigate"],
+          playbooks: ["incident-response.md", "product-drift-audit.md"]
+        }
+      ];
+
+      function renderLoop() {
+        const s = STAGES[state.loopStep] || STAGES[0];
+        document.getElementById("loop-counter").textContent = state.loopAll ? "All 7" : (state.loopStep + 1) + " / 7";
+        document.getElementById("loop-play").textContent = tourTimer ? "Pause Tour" : "Play Tour";
+
+        document.querySelectorAll("#factory-svg .svg-hit").forEach((g) => {
+          const idx = Number(g.getAttribute("data-fstep"));
+          const rect = g.querySelector("rect");
+          if (state.loopAll) {
+            g.style.opacity = "1";
+            rect.setAttribute("stroke-width", idx === state.loopStep ? "3.5" : "2");
+          } else {
+            g.style.opacity = idx <= state.loopStep ? "1" : "0.25";
+            rect.setAttribute("stroke-width", idx === state.loopStep ? "3.5" : "1.6");
+          }
+        });
+
+        for (let i = 0; i < 7; i += 1) {
+          const edge = document.getElementById("f-edge-" + i);
+          if (!edge) continue;
+          const active = state.loopAll || i < state.loopStep || (i === 6 && state.loopStep === 6);
+          edge.style.opacity = active ? "1" : "0.2";
+          edge.setAttribute("stroke", active ? (i === 6 ? "var(--success)" : "var(--primary)") : "var(--muted-foreground)");
+          edge.setAttribute("marker-end", active ? "url(#arr-hi)" : "url(#arr-dim)");
+          edge.classList.toggle("dash-flow", active && (i === state.loopStep - 1 || (i === 6 && state.loopStep === 6)));
+        }
+
+        const pkt = document.getElementById("factory-packet");
+        pkt.setAttribute("cx", String(s.coord[0]));
+        pkt.setAttribute("cy", String(s.coord[1]));
+
+        const chips = (arr) => arr.map((x) => '<span class="chip mono">' + esc(x) + "</span>").join(" ");
+        document.getElementById("loop-visual-strip").innerHTML =
+          '<div class="subcard stack-sm">' +
+            '<div class="row"><span class="badge mono t-pri">INPUT -> OUTPUT</span><span class="muted">Stage ' + (state.loopStep + 1) + "</span></div>" +
+            '<div class="row"><span class="chip">' + esc(s.input) + '</span><span class="t-pri">-></span><span class="chip chip-hi">' + esc(s.output) + "</span></div>" +
+            '<p class="muted">' + esc(s.action) + "</p>" +
+          "</div>" +
+          '<div class="subcard stack-sm">' +
+            '<div><div class="h3" style="margin-bottom:6px;">Active Skills</div><div class="row">' + chips(s.skills) + "</div></div>" +
+            '<div><div class="h3" style="margin-bottom:6px;">Playbooks</div><div class="row">' + chips(s.playbooks) + "</div></div>" +
+          "</div>";
+      }
+
+      const DAG_CONF = {
+        serial: {
+          badge: "Total: 54m · 1 Agent",
+          label: "MAIN AGENT",
+          hiNodes: ["c1", "c2", "c3", "c4", "c5", "c6"],
+          hiEdges: ["de-12", "de-24", "de-46"],
+          gauges: [
+            { name: "Context Hotness (Zero Handoff Loss)", pct: 100, color: "var(--success)", val: "100%" },
+            { name: "Coordination & Merge Overhead", pct: 8, color: "var(--chart-2)", val: "Low (8%)" },
+            { name: "Wall-Clock Speedup", pct: 45, color: "var(--primary)", val: "1.0x baseline" }
+          ],
+          bars: [
+            { lane: "Main Agent", items: [
+              { lbl: "C1", x: 0, w: 15, c: "var(--primary)" },
+              { lbl: "C2", x: 16, w: 18, c: "var(--primary)" },
+              { lbl: "C3", x: 35, w: 18, c: "var(--chart-2)" },
+              { lbl: "C4", x: 54, w: 18, c: "var(--chart-2)" },
+              { lbl: "C5", x: 73, w: 16, c: "var(--chart-2)" },
+              { lbl: "C6", x: 90, w: 10, c: "var(--success)" }
+            ]},
+            { lane: "ARENA Scouts", items: [] },
+            { lane: "SWARM Owners", items: [] },
+            { lane: "SCOUT QA", items: [] }
+          ]
+        },
+        arena: {
+          badge: "Total: 42m · Main + 4 Disposable CDEs",
+          label: "MAIN AGENT",
+          hiNodes: ["c1", "c2", "arena", "c4", "c6"],
+          hiEdges: ["de-12", "de-arena", "de-24", "de-46"],
+          gauges: [
+            { name: "Design Exploration Coverage", pct: 95, color: "var(--warning)", val: "4 options proven" },
+            { name: "Main-Repo Pollution Risk", pct: 0, color: "var(--success)", val: "0% (0 repo writes)" },
+            { name: "Context Hotness in Main Agent", pct: 92, color: "var(--primary)", val: "92%" }
+          ],
+          bars: [
+            { lane: "Main Agent", items: [
+              { lbl: "C1", x: 0, w: 14, c: "var(--primary)" },
+              { lbl: "Eval + C2", x: 34, w: 20, c: "var(--primary)" },
+              { lbl: "C3-C5", x: 55, w: 30, c: "var(--chart-2)" },
+              { lbl: "C6", x: 86, w: 14, c: "var(--success)" }
+            ]},
+            { lane: "ARENA Scouts", items: [{ lbl: "4x CDE Spikes (0 writes)", x: 15, w: 18, c: "var(--warning)" }] },
+            { lane: "SWARM Owners", items: [] },
+            { lane: "SCOUT QA", items: [] }
+          ]
+        },
+        swarm: {
+          badge: "Total: 31m (-43%) · Explicit User Opt-In",
+          label: "SLICE-OWNER",
+          hiNodes: ["c1", "c2", "c3", "c4", "c5", "c6", "c7"],
+          hiEdges: ["de-12", "de-23", "de-24", "de-25", "de-36", "de-46", "de-56", "de-67"],
+          gauges: [
+            { name: "Wall-Clock Speedup (Parallel C3/C4/C5)", pct: 88, color: "var(--primary)", val: "1.75x faster" },
+            { name: "Join & Worktree Coordination Cost", pct: 35, color: "var(--warning)", val: "Medium (35%)" },
+            { name: "Independence of Verification (C7)", pct: 100, color: "var(--success)", val: "Non-author SCOUT" }
+          ],
+          bars: [
+            { lane: "Main Agent", items: [
+              { lbl: "C1", x: 0, w: 14, c: "var(--primary)" },
+              { lbl: "C2", x: 15, w: 16, c: "var(--primary)" },
+              { lbl: "C6 Join", x: 64, w: 14, c: "var(--primary)" }
+            ]},
+            { lane: "SWARM C3 (API)", items: [{ lbl: "C3 Worktree", x: 33, w: 28, c: "var(--chart-2)" }] },
+            { lane: "SWARM C4+C5", items: [{ lbl: "C4 UI + C5 Worker (Disjoint)", x: 33, w: 30, c: "var(--chart-3)" }] },
+            { lane: "SCOUT QA (C7)", items: [{ lbl: "Holdouts + Interrogate", x: 79, w: 20, c: "var(--success)" }] }
+          ]
+        }
+      };
+
+      const DAG_NODE_INFO = {
+        c1: { name: "C1 · Schema & API Contracts", note: "Serial in Main Agent. Freezes DB types and OpenAPI/Proto definitions before downstream work." },
+        c2: { name: "C2 · Core Domain Logic", note: "Serial in Main Agent. Keeps pure business rules and state machines hot in one context window." },
+        arena: { name: "ARENA Disposable CDE Scouts (3-5)", note: "ROLE: SCOUT leaf agents test competing architectures/prototypes end-to-end in disposable CDEs (zero main-repo writes) and return Option Evidence Reports." },
+        c3: { name: "C3 · Billing API Slice", note: "Disjoint files (api/billing/**). Runs in Main Agent by default, or in an isolated ROLE: SLICE-OWNER worktree when the user approves SWARM." },
+        c4: { name: "C4 · Admin UI Slice", note: "Disjoint files (web/admin/**). Verified against frozen API contracts and WCAG 2.2 AA rules." },
+        c5: { name: "C5 · Webhook Worker", note: "Disjoint files (workers/hooks/**). Ships idempotency keys, DLQ, and OTel/Sentry instrumentation." },
+        c6: { name: "C6 · Join Barrier (Main Agent)", note: "Converges parallel branches, proves zero silent trunk reversions via git range-diff, and runs combined E2E checks." },
+        c7: { name: "C7 · High-Risk SCOUT Verification", note: "Non-author ROLE: SCOUT runs HOLDOUT-SCENARIOS and execution-proven INTERROGATE with zero main-repo writes." }
+      };
+
+      let ganttRaf = null;
+      function drawGantt(progressPct) {
+        const conf = DAG_CONF[state.dagMode] || DAG_CONF.serial;
+        const svg = document.getElementById("gantt-svg");
+        const left = 114;
+        const width = 430;
+        let out = "";
+        for (let t = 0; t <= 4; t += 1) {
+          const x = left + (width * t) / 4;
+          out += '<line x1="' + x + '" y1="16" x2="' + x + '" y2="162" stroke="var(--border)" stroke-dasharray="3 3" />';
+          out += '<text x="' + x + '" y="178" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">' + (t * 15) + "m</text>";
+        }
+        conf.bars.forEach((row, idx) => {
+          const y = 26 + idx * 34;
+          out += '<text x="6" y="' + (y + 16) + '" fill="var(--foreground)" font-size="12" font-weight="600">' + esc(row.lane) + "</text>";
+          out += '<rect x="' + left + '" y="' + y + '" width="' + width + '" height="24" rx="6" fill="var(--card)" stroke="var(--border)" opacity="0.7" />';
+          row.items.forEach((b) => {
+            const visibleEnd = Math.min(b.x + b.w, progressPct);
+            if (visibleEnd <= b.x) return;
+            const bx = left + (b.x / 100) * width;
+            const bw = Math.max(6, ((visibleEnd - b.x) / 100) * width);
+            out += '<rect x="' + bx.toFixed(1) + '" y="' + (y + 2) + '" width="' + bw.toFixed(1) + '" height="20" rx="5" fill="' + b.c + '" opacity="0.9" />';
+            if (bw > 24) {
+              out += '<text x="' + (bx + 6).toFixed(1) + '" y="' + (y + 16) + '" fill="var(--primary-foreground)" font-size="12" font-weight="700">' + esc(b.lbl) + "</text>";
+            }
+          });
+        });
+        svg.innerHTML = out;
+      }
+
+      function animateGantt() {
+        if (ganttRaf) cancelAnimationFrame(ganttRaf);
+        const start = performance.now();
+        function tick(now) {
+          const ratio = Math.min(1, (now - start) / 850);
+          drawGantt(Math.round(ratio * 100));
+          if (ratio < 1) ganttRaf = requestAnimationFrame(tick);
+        }
+        ganttRaf = requestAnimationFrame(tick);
+      }
+
+      function renderDag(animate) {
+        const conf = DAG_CONF[state.dagMode] || DAG_CONF.serial;
+        document.querySelectorAll("[data-dag]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.getAttribute("data-dag") === state.dagMode ? "true" : "false");
+        });
+        ["c3", "c4", "c5"].forEach((id, i) => {
+          const el = document.getElementById("dlbl-" + id);
+          if (el) el.textContent = "C" + (i + 3) + " · " + conf.label;
+        });
+
+        document.querySelectorAll("#dag-svg .svg-hit").forEach((g) => {
+          const id = g.getAttribute("data-dnode");
+          const rect = g.querySelector("rect");
+          const hi = conf.hiNodes.includes(id);
+          const sel = id === state.dagNode;
+          g.style.opacity = hi || sel ? "1" : "0.28";
+          rect.setAttribute("stroke-width", sel ? "3.5" : hi ? "2.2" : "1.5");
+        });
+
+        ["de-12", "de-arena", "de-23", "de-24", "de-25", "de-36", "de-46", "de-56", "de-67"].forEach((eid) => {
+          const el = document.getElementById(eid);
+          const hi = conf.hiEdges.includes(eid);
+          el.style.opacity = hi ? "1" : "0.2";
+          el.setAttribute("stroke", hi ? (eid === "de-arena" ? "var(--warning)" : "var(--primary)") : "var(--muted-foreground)");
+          el.setAttribute("marker-end", hi ? "url(#d-arr-hi)" : "url(#d-arr)");
+          el.classList.toggle("dash-flow", hi);
+        });
+
+        document.getElementById("gantt-total-badge").textContent = conf.badge;
+        document.getElementById("dag-gauges").innerHTML = conf.gauges.map((g) =>
+          '<div class="stack-sm" style="gap:4px;">' +
+            '<div class="row-between"><span class="muted">' + esc(g.name) + '</span><span class="mono" style="font-size:12px;font-weight:600;">' + esc(g.val) + "</span></div>" +
+            '<div class="gauge-track"><div class="gauge-fill" style="width:' + g.pct + "%;background:" + g.color + '"></div></div>' +
+          "</div>"
+        ).join("");
+
+        const info = DAG_NODE_INFO[state.dagNode] || DAG_NODE_INFO.c2;
+        document.getElementById("dag-inspector").innerHTML =
+          '<div class="mono t-pri" style="font-size:12px;">' + esc(info.name) + "</div>" +
+          '<p class="muted">' + esc(info.note) + "</p>";
+
+        if (animate) animateGantt();
+        else drawGantt(100);
+      }
+
+      const LIFECYCLES = {
+        operate: {
+          svg:
+            '<svg viewBox="0 0 960 250" class="svg-canvas" role="img" aria-label="Post-Deploy Ops telemetry to incident report loop">' +
+              '<defs><marker id="la" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"></path></marker></defs>' +
+              '<path class="dash-flow" d="M 166 96 L 204 96" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#la)" />' +
+              '<path class="dash-flow" d="M 382 96 L 420 96" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#la)" />' +
+              '<path class="dash-flow" d="M 596 96 L 634 96" fill="none" stroke="var(--error)" stroke-width="2.5" marker-end="url(#la)" />' +
+              '<path class="dash-flow" d="M 786 96 L 816 96" fill="none" stroke="var(--success)" stroke-width="2.5" marker-end="url(#la)" />' +
+              '<path class="dash-flow" d="M 884 152 L 884 210 L 90 210 L 90 156" fill="none" stroke="var(--success)" stroke-width="2.5" marker-end="url(#la)" />' +
+              '<rect x="16" y="42" width="148" height="108" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="2" />' +
+              '<text x="30" y="64" fill="var(--chart-1)" font-size="12" font-weight="700">1. INSTRUMENT</text>' +
+              '<text x="30" y="84" fill="var(--foreground)" font-size="13" font-weight="700">OTel + SHA Tag</text>' +
+              '<text x="30" y="106" fill="var(--muted-foreground)" font-size="12">Sentry · CloudWatch</text>' +
+              '<text x="30" y="124" fill="var(--muted-foreground)" font-size="12">GCP · Datadog</text>' +
+              '<text x="30" y="140" fill="var(--success)" font-size="12">PII Scrubbed</text>' +
+              '<rect x="208" y="42" width="172" height="108" rx="12" fill="var(--card)" stroke="var(--chart-2)" stroke-width="2" />' +
+              '<text x="222" y="64" fill="var(--chart-2)" font-size="12" font-weight="700">2. MONITOR SPIKE</text>' +
+              '<path d="M 222 116 L 250 114 L 272 115 L 296 86 L 314 108 L 336 74 L 364 102" fill="none" stroke="var(--error)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />' +
+              '<text x="222" y="138" fill="var(--muted-foreground)" font-size="12">Read-only CLI · p99/5xx</text>' +
+              '<rect x="424" y="42" width="170" height="108" rx="12" fill="var(--card)" stroke="var(--warning)" stroke-width="2" />' +
+              '<text x="438" y="64" fill="var(--warning)" font-size="12" font-weight="700">3. INCIDENT DOC</text>' +
+              '<text x="438" y="86" fill="var(--foreground)" font-size="13" font-weight="700">INC-NNN Report</text>' +
+              '<text x="438" y="108" fill="var(--muted-foreground)" font-size="12">Blast radius + Traces</text>' +
+              '<text x="438" y="126" fill="var(--muted-foreground)" font-size="12">Correlated GIT_SHA</text>' +
+              '<rect x="638" y="42" width="146" height="108" rx="12" fill="var(--card)" stroke="var(--error)" stroke-width="2" />' +
+              '<text x="652" y="64" fill="var(--error)" font-size="12" font-weight="700">4. STABILIZE</text>' +
+              '<text x="652" y="86" fill="var(--foreground)" font-size="13" font-weight="700">Stop Bleeding</text>' +
+              '<text x="652" y="108" fill="var(--muted-foreground)" font-size="12">Rollback Digest</text>' +
+              '<text x="652" y="126" fill="var(--muted-foreground)" font-size="12">Flag Kill Switch</text>' +
+              '<rect x="820" y="42" width="128" height="108" rx="12" fill="var(--card)" stroke="var(--success)" stroke-width="2" />' +
+              '<text x="832" y="64" fill="var(--success)" font-size="12" font-weight="700">5. IMMUNITY</text>' +
+              '<text x="832" y="86" fill="var(--foreground)" font-size="13" font-weight="700">Shift Left</text>' +
+              '<text x="832" y="108" fill="var(--muted-foreground)" font-size="12">Postmortem -></text>' +
+              '<text x="832" y="126" fill="var(--muted-foreground)" font-size="12">Lint / Test / SLO</text>' +
+              '<text x="480" y="232" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">Closed Loop: Every SEV-1/2 incident upgrades pre-merge checks and burn-rate alerts</text>' +
+            "</svg>",
+          cards: [
+            { title: "Telemetry Providers & Guardrails", body: "Vendor-neutral OTel + Sentry, CloudWatch, GCP Cloud Logging, Datadog. Strictly read-only, aggregate/redacted, keyless ambient auth, offline-safe." },
+            { title: "Burn-Rate Alerting (Zero Alert Fatigue)", body: "Alert on 30d error-budget burn (2% in 1h = SEV-1 page; 5% in 6h = SEV-2) rather than noisy single-host CPU spikes." }
+          ]
+        },
+        db: {
+          svg:
+            '<svg viewBox="0 0 960 230" class="svg-canvas" role="img" aria-label="Zero-downtime expand-contract database migration pipeline">' +
+              '<defs><marker id="lb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"></path></marker></defs>' +
+              '<path class="dash-flow" d="M 186 94 L 214 94" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#lb)" />' +
+              '<path class="dash-flow" d="M 382 94 L 410 94" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#lb)" />' +
+              '<path class="dash-flow" d="M 578 94 L 606 94" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#lb)" />' +
+              '<path class="dash-flow" d="M 774 94 L 802 94" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#lb)" />' +
+              '<rect x="16" y="42" width="168" height="104" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="2" />' +
+              '<text x="30" y="64" fill="var(--chart-1)" font-size="12" font-weight="700">PHASE 1 · EXPAND</text>' +
+              '<text x="30" y="86" fill="var(--foreground)" font-size="13" font-weight="700">Additive Schema</text>' +
+              '<text x="30" y="108" fill="var(--muted-foreground)" font-size="12">lock_timeout = 3s</text>' +
+              '<text x="30" y="126" fill="var(--muted-foreground)" font-size="12">INDEX CONCURRENTLY</text>' +
+              '<rect x="216" y="42" width="164" height="104" rx="12" fill="var(--card)" stroke="var(--chart-2)" stroke-width="2" />' +
+              '<text x="230" y="64" fill="var(--chart-2)" font-size="12" font-weight="700">PHASE 2 · DUAL-WRITE</text>' +
+              '<text x="230" y="86" fill="var(--foreground)" font-size="13" font-weight="700">Write Old + New</text>' +
+              '<text x="230" y="108" fill="var(--muted-foreground)" font-size="12">N-1 revision safe</text>' +
+              '<text x="230" y="126" fill="var(--muted-foreground)" font-size="12">Instant rollback</text>' +
+              '<rect x="412" y="42" width="164" height="104" rx="12" fill="var(--card)" stroke="var(--warning)" stroke-width="2" />' +
+              '<text x="426" y="64" fill="var(--warning)" font-size="12" font-weight="700">PHASE 3 · BACKFILL</text>' +
+              '<text x="426" y="86" fill="var(--foreground)" font-size="13" font-weight="700">Batched + Verify</text>' +
+              '<text x="426" y="108" fill="var(--muted-foreground)" font-size="12">1K-5K row chunks</text>' +
+              '<text x="426" y="126" fill="var(--muted-foreground)" font-size="12">0 parity diffs</text>' +
+              '<rect x="608" y="42" width="164" height="104" rx="12" fill="var(--card)" stroke="var(--chart-4)" stroke-width="2" />' +
+              '<text x="622" y="64" fill="var(--chart-4)" font-size="12" font-weight="700">PHASE 4 · CUTOVER</text>' +
+              '<text x="622" y="86" fill="var(--foreground)" font-size="13" font-weight="700">Switch Reads</text>' +
+              '<text x="622" y="108" fill="var(--muted-foreground)" font-size="12">Feature flag flip</text>' +
+              '<text x="622" y="126" fill="var(--muted-foreground)" font-size="12">EXPLAIN ANALYZE</text>' +
+              '<rect x="804" y="42" width="140" height="104" rx="12" fill="var(--card)" stroke="var(--success)" stroke-width="2" />' +
+              '<text x="818" y="64" fill="var(--success)" font-size="12" font-weight="700">PHASE 5 · CLEAN</text>' +
+              '<text x="818" y="86" fill="var(--foreground)" font-size="13" font-weight="700">Contract Old</text>' +
+              '<text x="818" y="108" fill="var(--muted-foreground)" font-size="12">Soak 1 release</text>' +
+              '<text x="818" y="126" fill="var(--muted-foreground)" font-size="12">Safe DROP old</text>' +
+              '<rect x="16" y="166" width="928" height="42" rx="10" fill="var(--card)" stroke="var(--border)" />' +
+              '<text x="480" y="191" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Lock Shields: SET lock_timeout=3s · NOT VALID -> VALIDATE CONSTRAINT · Zero raw prod PII in dev/Digital Twins</text>' +
+            "</svg>",
+          cards: [
+            { title: "Query Forensics & Scale Reality", body: "Run EXPLAIN (ANALYZE, BUFFERS) on realistic skewed datasets (not 10-row dev fixtures) to catch Seq Scans, disk sorts, and N+1 loops before deploy." },
+            { title: "PII, Retention & GDPR Erasure", body: "Separate append-only financial ledgers from mutable profile PII so user deletion works cleanly; drop old ephemeral data by partition." }
+          ]
+        },
+        api: {
+          svg:
+            '<svg viewBox="0 0 960 230" class="svg-canvas" role="img" aria-label="API contract schema-first CI diffing and deprecation flow">' +
+              '<defs><marker id="lc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"></path></marker></defs>' +
+              '<path class="dash-flow" d="M 224 106 L 274 106" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#lc)" />' +
+              '<path class="dash-flow" d="M 468 88 L 530 56" fill="none" stroke="var(--success)" stroke-width="2.5" marker-end="url(#lc)" />' +
+              '<path class="dash-flow" d="M 468 124 L 530 162" fill="none" stroke="var(--error)" stroke-width="2.5" marker-end="url(#lc)" />' +
+              '<path class="dash-flow" d="M 730 162 L 774 162" fill="none" stroke="var(--warning)" stroke-width="2.5" marker-end="url(#lc)" />' +
+              '<rect x="18" y="48" width="204" height="116" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="2" />' +
+              '<text x="34" y="72" fill="var(--chart-1)" font-size="12" font-weight="700">AUTHORITATIVE SCHEMA</text>' +
+              '<text x="34" y="94" fill="var(--foreground)" font-size="14" font-weight="700">Single Source of Truth</text>' +
+              '<text x="34" y="116" fill="var(--muted-foreground)" font-size="12">OpenAPI 3.1 · Protobuf</text>' +
+              '<text x="34" y="134" fill="var(--muted-foreground)" font-size="12">GraphQL · Signed Webhooks</text>' +
+              '<text x="34" y="152" fill="var(--muted-foreground)" font-size="12">RFC 9457 Error Envelope</text>' +
+              '<rect x="278" y="58" width="188" height="96" rx="12" fill="var(--card)" stroke="var(--primary)" stroke-width="2" />' +
+              '<text x="294" y="82" fill="var(--primary)" font-size="12" font-weight="700">CI CONTRACT DIFF</text>' +
+              '<text x="294" y="104" fill="var(--foreground)" font-size="14" font-weight="700">oasdiff / buf</text>' +
+              '<text x="294" y="124" fill="var(--muted-foreground)" font-size="12">Blocks silent wire breaks</text>' +
+              '<text x="294" y="142" fill="var(--muted-foreground)" font-size="12">before PR review</text>' +
+              '<rect x="534" y="18" width="408" height="78" rx="12" fill="var(--card)" stroke="var(--success)" stroke-width="2" />' +
+              '<text x="550" y="42" fill="var(--success)" font-size="12" font-weight="700">ADDITIVE CHANGE -> CI PASS</text>' +
+              '<text x="550" y="62" fill="var(--foreground)" font-size="13" font-weight="600">Optional request field, new response field, or new endpoint</text>' +
+              '<text x="550" y="82" fill="var(--muted-foreground)" font-size="12">Verified by provider conformance + consumer contract tests</text>' +
+              '<rect x="534" y="120" width="194" height="84" rx="12" fill="var(--card)" stroke="var(--error)" stroke-width="2" />' +
+              '<text x="550" y="144" fill="var(--error)" font-size="12" font-weight="700">BREAKING -> BLOCKED</text>' +
+              '<text x="550" y="164" fill="var(--foreground)" font-size="13" font-weight="600">Rename / Delete / Type</text>' +
+              '<text x="550" y="186" fill="var(--muted-foreground)" font-size="12">Requires /v2 + Deprecation</text>' +
+              '<rect x="778" y="120" width="164" height="84" rx="12" fill="var(--card)" stroke="var(--warning)" stroke-width="2" />' +
+              '<text x="792" y="144" fill="var(--warning)" font-size="12" font-weight="700">SUNSET WINDOW</text>' +
+              '<text x="792" y="164" fill="var(--foreground)" font-size="13" font-weight="600">Sunset Header</text>' +
+              '<text x="792" y="186" fill="var(--muted-foreground)" font-size="12">0 prod traffic -> Delete</text>' +
+            "</svg>",
+          cards: [
+            { title: "Zero Hand-Rolled Parallel Types", body: "Generate client/server types directly from OpenAPI, Protobuf, or SQL schemas. Persist Idempotency-Key atomically on retryable mutations." },
+            { title: "Telemetry-Verified Sunset Removal", body: "Emit Deprecation + Sunset headers (>=90d external), verify zero live caller traffic via operate MONITOR, then safely remove the legacy route." }
+          ]
+        },
+        release: {
+          svg:
+            '<svg viewBox="0 0 960 230" class="svg-canvas" role="img" aria-label="Signed supply chain release and canary rollout flow">' +
+              '<defs><marker id="ld" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"></path></marker></defs>' +
+              '<path class="dash-flow" d="M 184 96 L 214 96" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#ld)" />' +
+              '<path class="dash-flow" d="M 382 96 L 412 96" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#ld)" />' +
+              '<path class="dash-flow" d="M 588 96 L 618 96" fill="none" stroke="var(--primary)" stroke-width="2.5" marker-end="url(#ld)" />' +
+              '<path class="dash-flow" d="M 792 96 L 822 96" fill="none" stroke="var(--success)" stroke-width="2.5" marker-end="url(#ld)" />' +
+              '<rect x="16" y="40" width="166" height="112" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="2" />' +
+              '<text x="30" y="62" fill="var(--chart-1)" font-size="12" font-weight="700">1. GREEN TRUNK</text>' +
+              '<text x="30" y="84" fill="var(--foreground)" font-size="13" font-weight="700">CAS &amp; CVE Gate</text>' +
+              '<text x="30" y="106" fill="var(--muted-foreground)" font-size="12">--match-head-commit</text>' +
+              '<text x="30" y="124" fill="var(--muted-foreground)" font-size="12">osv / trivy / audit</text>' +
+              '<text x="30" y="142" fill="var(--muted-foreground)" font-size="12">SemVer + Changelog</text>' +
+              '<rect x="216" y="40" width="164" height="112" rx="12" fill="var(--card)" stroke="var(--chart-2)" stroke-width="2" />' +
+              '<text x="230" y="62" fill="var(--chart-2)" font-size="12" font-weight="700">2. CI OIDC BUILD</text>' +
+              '<text x="230" y="84" fill="var(--foreground)" font-size="13" font-weight="700">Immutable Digest</text>' +
+              '<text x="230" y="106" fill="var(--muted-foreground)" font-size="12">Zero local deploys</text>' +
+              '<text x="230" y="124" fill="var(--muted-foreground)" font-size="12">Zero static tokens</text>' +
+              '<text x="230" y="142" fill="var(--muted-foreground)" font-size="12">Pinned Action SHAs</text>' +
+              '<rect x="414" y="40" width="172" height="112" rx="12" fill="var(--card)" stroke="var(--chart-3)" stroke-width="2" />' +
+              '<text x="428" y="62" fill="var(--chart-3)" font-size="12" font-weight="700">3. SUPPLY CHAIN</text>' +
+              '<text x="428" y="84" fill="var(--foreground)" font-size="13" font-weight="700">SBOM + SLSA Sign</text>' +
+              '<text x="428" y="106" fill="var(--muted-foreground)" font-size="12">CycloneDX / SPDX</text>' +
+              '<text x="428" y="124" fill="var(--muted-foreground)" font-size="12">Sigstore Cosign</text>' +
+              '<text x="428" y="142" fill="var(--warning)" font-size="12">Human Release Gate</text>' +
+              '<rect x="620" y="40" width="170" height="112" rx="12" fill="var(--card)" stroke="var(--chart-4)" stroke-width="2" />' +
+              '<text x="634" y="62" fill="var(--chart-4)" font-size="12" font-weight="700">4. CANARY RAMP</text>' +
+              '<rect x="634" y="76" width="32" height="14" rx="4" fill="var(--chart-4)" opacity="0.5" /><text x="674" y="87" fill="var(--foreground)" font-size="12">5% soak</text>' +
+              '<rect x="634" y="98" width="76" height="14" rx="4" fill="var(--chart-4)" opacity="0.75" /><text x="718" y="109" fill="var(--foreground)" font-size="12">25%</text>' +
+              '<rect x="634" y="120" width="138" height="14" rx="4" fill="var(--success)" opacity="0.9" /><text x="642" y="131" fill="var(--primary-foreground)" font-size="12" font-weight="700">100% SHA-Fenced</text>' +
+              '<rect x="824" y="40" width="122" height="112" rx="12" fill="var(--card)" stroke="var(--success)" stroke-width="2" />' +
+              '<text x="836" y="62" fill="var(--success)" font-size="12" font-weight="700">5. WATCH</text>' +
+              '<text x="836" y="84" fill="var(--foreground)" font-size="13" font-weight="700">operate</text>' +
+              '<text x="836" y="106" fill="var(--muted-foreground)" font-size="12">Verify /ready</text>' +
+              '<text x="836" y="124" fill="var(--muted-foreground)" font-size="12">5xx + p99 OK</text>' +
+              '<rect x="16" y="172" width="930" height="40" rx="10" fill="var(--card)" stroke="var(--border)" />' +
+              '<text x="480" y="196" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Deploy Lock: concurrency cancel-in-progress: false · git merge-base --is-ancestor LIVE_SHA TARGET_SHA</text>' +
+            "</svg>",
+          cards: [
+            { title: "Monotonic SHA Fencing & Lock", body: "Prevents a slow older CI job from overwriting a newer production deploy. Rollback requires explicit ALLOW_ROLLBACK=true targeting a known-good immutable digest." },
+            { title: "Automatic Canary Halt Triggers", body: "Instantly shifts 100% traffic back if canary 5xx exceeds 2x baseline, p95/p99 breaches SLO, or a new unhandled exception fingerprint spikes." }
+          ]
+        }
+      };
+
+      function renderLife() {
+        const l = LIFECYCLES[state.life] || LIFECYCLES.operate;
+        document.querySelectorAll("[data-life]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.getAttribute("data-life") === state.life ? "true" : "false");
+        });
+        document.getElementById("life-canvas").innerHTML = l.svg;
+        document.getElementById("life-guardrails").innerHTML = l.cards.map((c) =>
+          '<div class="subcard stack-sm"><div class="h3">' + esc(c.title) + '</div><p class="muted">' + esc(c.body) + "</p></div>"
+        ).join("");
+      }
+
+      const SKILLS = [
+        { id: "jstack-mode", x: 320, y: 230, r: 34, cluster: "Hub", color: "var(--primary)", modes: "Front-Door Router · 23 Playbooks · 30 Principles", path: "skills/jstack-mode/SKILL.md", desc: "Enforces PSP gate, Context Map reads, Main-Agent-First Execution-DAG concurrency, and Human Interrupt Gates.", playbooks: ["All 23 playbooks"] },
+        { id: "product-strategy-philosophy", short: "psp", x: 148, y: 78, r: 22, cluster: "Strategy", color: "var(--chart-1)", modes: "CREATE · APPLY · EVOLVE & AUDIT", path: "skills/product-strategy-philosophy/SKILL.md", desc: "North Star, Anti-Goals, L0-L3 Abstraction Laddering, 5-way Verdict + Tech Credit, PDRs.", playbooks: ["product-strategy.md", "product-triage.md", "product-drift-audit.md"] },
+        { id: "spec-prd", short: "spec-prd", x: 256, y: 58, r: 22, cluster: "Strategy", color: "var(--chart-1)", modes: "REFRAME · SHARPEN · SPEC · PLAN (DAG)", path: "skills/spec-prd/SKILL.md", desc: "Vertical-slice SDD PRDs, feature_list.json, independent Holdout Scenarios, and visual Mermaid Execution DAGs.", playbooks: ["spec-and-scenarios.md", "multi-phase-plan.md"] },
+        { id: "ai-native-organization", short: "ai-org", x: 76, y: 146, r: 20, cluster: "Strategy", color: "var(--chart-1)", modes: "Maturity · 11 Primitives · Governance", path: "skills/ai-native-organization/SKILL.md", desc: "5-step AI maturity ladder, Process Power redesign, system-layer security, 25 company playbooks.", playbooks: ["product-strategy.md"] },
+        { id: "architect", short: "architect", x: 404, y: 58, r: 23, cluster: "Build", color: "var(--chart-2)", modes: "MICRO · SYSTEM · Data · API Contracts", path: "skills/architect/SKILL.md", desc: "Code boundaries, Stage 0-3 evolution, ADRs, data-lifecycle.md (migrations/PII), api-contracts.md (breaking diffs).", playbooks: ["db-migration.md", "refactoring.md", "feature.md"] },
+        { id: "implement", short: "implement", x: 506, y: 98, r: 24, cluster: "Build", color: "var(--chart-2)", modes: "FEATURE · TDD · REFACTOR · SCAFFOLD", path: "skills/implement/SKILL.md", desc: "Senior engineering craft, defensive defaults, concurrency safety, Python async, TypeScript constructive typing, custom linters.", playbooks: ["feature.md", "bug-fix.md", "refactoring.md"] },
+        { id: "ux-design", short: "ux-design", x: 566, y: 172, r: 21, cluster: "Build", color: "var(--chart-2)", modes: "DESIGN · CRITIQUE · WCAG 2.2 AA", path: "skills/ux-design/SKILL.md", desc: "Anti-AI-slop manifesto, 8 aesthetic systems, OKLCH tokens, design_audit.py, token_generator.py.", playbooks: ["prototype.md", "visual-parity.md"] },
+        { id: "cloud-dev-env", short: "cloud-env", x: 566, y: 266, r: 22, cluster: "Build", color: "var(--chart-2)", modes: "DESIGN · SCAFFOLD · HARDEN · DISPATCH", path: "skills/cloud-dev-env/SKILL.md", desc: "Cloud-agnostic Terraform/OpenTofu ephemeral VM/container sandboxes for ARENA scouts, Digital Twins, and SSH agent runs.", playbooks: ["factory-run.md", "performance.md"] },
+        { id: "task-as-code", short: "task-sdk", x: 514, y: 344, r: 20, cluster: "Build", color: "var(--chart-2)", modes: "Keyless Python SDK · Disjoint Shards", path: "skills/task-as-code/SKILL.md", desc: "Reusable keyless Python CLI/SDK builder used for read-only telemetry scripts and multi-op levers.", playbooks: ["custom-workflow.md"] },
+        { id: "orchestrate", short: "orchestrate", x: 432, y: 392, r: 23, cluster: "Prove", color: "var(--chart-3)", modes: "ARENA (CDE) · SWARM (Opt-In) · INTERROGATE", path: "skills/orchestrate/SKILL.md", desc: "Execution-DAG concurrency: disposable-CDE option scouts, explicit opt-in Writer SWARM, high-risk adversarial proof.", playbooks: ["feature.md", "factory-run.md", "multi-phase-plan.md"] },
+        { id: "verify", short: "verify", x: 332, y: 406, r: 23, cluster: "Prove", color: "var(--chart-3)", modes: "HARNESS · TDD · BENCH · LOAD · HOLDOUTS", path: "skills/verify/SKILL.md", desc: "Project-local verify-<app>, property/mutation/DST testing, k6/Locust load testing, Holdout Scenarios, SWARM-QA.", playbooks: ["feature.md", "performance.md", "pr-delivery.md"] },
+        { id: "unslop", short: "unslop", x: 236, y: 394, r: 21, cluster: "Prove", color: "var(--chart-3)", modes: "PROSE · UI · CODE · NO-COMMENTS", path: "skills/unslop/SKILL.md", desc: "Unified anti-slop gate with text-scanner.js, css-audit.js, code-review.js, code_review_checklist.py, tech_debt_audit.py.", playbooks: ["opening-a-pr.md", "repo-hardening.md"] },
+        { id: "security-auditor", short: "security", x: 148, y: 356, r: 22, cluster: "Prove", color: "var(--chart-3)", modes: "8-Phase Pentest · OWASP 2025 · ASI01-10", path: "skills/security-auditor/SKILL.md", desc: "Secrets, authz, RSC, OWASP LLM & Agentic Top 10, MCP security, supply chain SBOM/SLSA, IaC OIDC.", playbooks: ["opening-a-pr.md", "release.md"] },
+        { id: "compound", short: "compound", x: 86, y: 294, r: 21, cluster: "Prove", color: "var(--chart-3)", modes: "SHIFT-LEFT · CORRECT · REFLECT · PRUNE", path: "skills/compound/SKILL.md", desc: "Converts review corrections and postmortems into permanent types, lints, CI checks, and tests.", playbooks: ["incident-response.md", "repo-hardening.md"] },
+        { id: "operate", short: "operate *", x: 74, y: 218, r: 24, cluster: "Ops & Atlas", color: "var(--success)", modes: "INSTRUMENT · MONITOR · TRIAGE · POSTMORTEM", path: "skills/operate/SKILL.md", desc: "NEW: OTel + Sentry/CloudWatch/GCP/Datadog wiring, read-only monitoring -> Incident Reports, rollback, blameless postmortems.", playbooks: ["incident-response.md", "release.md", "pr-delivery.md"] },
+        { id: "system-atlas", short: "sys-atlas", x: 174, y: 184, r: 22, cluster: "Ops & Atlas", color: "var(--chart-4)", modes: "BRIEF · PR-REVIEW · CONTEXT-MAP · EXPLAINER", path: "skills/system-atlas/SKILL.md", desc: "gather_facts.py + zero-server Factory Cockpit, Per-PR HTML Review Surface, code-map.md, Visual Explainers.", playbooks: ["opening-a-pr.md", "repo-hardening.md"] },
+        { id: "investigate", short: "investigate", x: 184, y: 274, r: 20, cluster: "Ops & Atlas", color: "var(--chart-4)", modes: "HOW · WHY · TEACH · BLAST-RADIUS · RECALL", path: "skills/investigate/SKILL.md", desc: "Read-only codebase forensics, git history rationale, progressive visual teaching, executed blast-radius proof.", playbooks: ["investigation.md", "bug-fix.md"] },
+        { id: "communicate", short: "comm", x: 246, y: 132, r: 20, cluster: "Ops & Atlas", color: "var(--chart-4)", modes: "CATCH-UP · TRAIL (TSV) · DOCS", path: "skills/communicate/SKILL.md", desc: "Async decision briefs + video walkthrough guide, formula-safe TSV decision trails, Diataxis plain-English docs.", playbooks: ["opening-a-pr.md", "factory-run.md"] },
+        { id: "formal-verification", short: "formal", x: 432, y: 162, r: 19, cluster: "Specialist", color: "var(--chart-5)", modes: "TLA+ (TLC) · Lean 4 · statechart SVG", path: "skills/formal-verification/SKILL.md", desc: "Formal protocol/concurrency verification + bundled Mermaid/SVG statechart compiler.", playbooks: ["spec-and-scenarios.md"] },
+        { id: "llm-agent-architect", short: "llm-arch", x: 446, y: 276, r: 19, cluster: "Specialist", color: "var(--chart-5)", modes: "Prompt Cache · RAG · MCP/A2A · Evals", path: "skills/llm-agent-architect/SKILL.md", desc: "Production LLM/agent platform architecture, durable execution, OTel GenAI, pass^k evals.", playbooks: ["custom-workflow.md"] },
+        { id: "prompt-engineering", short: "prompt", x: 374, y: 314, r: 18, cluster: "Specialist", color: "var(--chart-5)", modes: "Structured Out · Injection Defense · DSPy", path: "skills/prompt-engineering/SKILL.md", desc: "Cache-friendly prompt prefixes, reasoning vs standard models, DSPy/GEPA optimization.", playbooks: ["skill-and-eval.md"] },
+        { id: "machine-learning-engineer", short: "ml-eng", x: 266, y: 320, r: 18, cluster: "Specialist", color: "var(--chart-5)", modes: "PyTorch · LoRA/GRPO · MLflow · vLLM", path: "skills/machine-learning-engineer/SKILL.md", desc: "End-to-end ML/DL lifecycle with 4 bundled Python scripts for features, training, tracking, eval.", playbooks: ["performance.md"] },
+        { id: "chrome-developer", short: "chrome", x: 484, y: 218, r: 18, cluster: "Specialist", color: "var(--chart-5)", modes: "MV3 · WebGPU · WebNN · Wasm · PGlite", path: "skills/chrome-developer/SKILL.md", desc: "Chrome extensions, on-device AI (Transformers.js/WebLLM), WebGPU compute, IndexedDB demos.", playbooks: ["prototype.md"] }
+      ];
+
+      const PLAYBOOK_LANES = [
+        { lane: "Product Management & Strategy (5)", color: "var(--chart-1)", items: ["product-strategy.md", "product-triage.md", "product-discovery.md", "spec-and-scenarios.md", "product-drift-audit.md"] },
+        { lane: "Engineering & Architecture (10)", color: "var(--chart-2)", items: ["repo-hardening.md", "investigation.md", "feature.md", "bug-fix.md", "refactoring.md", "db-migration.md (NEW)", "prototype.md", "performance.md", "visual-parity.md", "multi-phase-plan.md"] },
+        { lane: "Delivery, Prod Ops & Factory (8)", color: "var(--success)", items: ["opening-a-pr.md", "pr-delivery.md", "release.md (NEW)", "incident-response.md (NEW)", "factory-run.md", "session-handoff.md", "custom-workflow.md", "skill-and-eval.md"] },
+        { lane: "Mechanical Repo & CI Gates", color: "var(--primary)", items: ["scripts/validate-jstack.mjs (23 skills, 0 leaks)", "gather_facts.py --mode codemap (0 bypasses)", "bun test watch-pr (54/54 pass)", "design_audit.py --strict + css-audit.js"] }
+      ];
+
+      function renderConstellation() {
+        const svg = document.getElementById("constellation-svg");
+        const q = state.search.trim().toLowerCase();
+        const input = document.getElementById("map-search");
+        if (input.value !== state.search) input.value = state.search;
+
+        let out = "";
+        out += '<circle cx="320" cy="230" r="108" fill="none" stroke="var(--border)" stroke-dasharray="3 4" opacity="0.7" />';
+        out += '<circle cx="320" cy="230" r="196" fill="none" stroke="var(--border)" stroke-dasharray="3 4" opacity="0.55" />';
+
+        SKILLS.forEach((s) => {
+          if (s.id === "jstack-mode") return;
+          const sel = s.id === state.skillId;
+          out += '<line x1="320" y1="230" x2="' + s.x + '" y2="' + s.y + '" stroke="' + (sel ? s.color : "var(--border)") + '" stroke-width="' + (sel ? "2.5" : "1.2") + '" opacity="' + (sel ? "1" : "0.65") + '" />';
+        });
+
+        SKILLS.forEach((s) => {
+          const match = !q || s.id.toLowerCase().includes(q) || s.desc.toLowerCase().includes(q) || s.modes.toLowerCase().includes(q) || s.cluster.toLowerCase().includes(q);
+          const sel = s.id === state.skillId;
+          const op = match ? "1" : "0.2";
+          out += '<g class="svg-hit" data-skill="' + esc(s.id) + '" tabindex="0" role="button" aria-label="Skill ' + esc(s.id) + '" style="opacity:' + op + '">';
+          if (sel) {
+            out += '<circle class="pulse-ring" cx="' + s.x + '" cy="' + s.y + '" r="' + (s.r + 5) + '" fill="none" stroke="' + s.color + '" stroke-width="2" />';
+          }
+          out += '<circle cx="' + s.x + '" cy="' + s.y + '" r="' + s.r + '" fill="var(--card)" stroke="' + s.color + '" stroke-width="' + (sel ? "3.2" : "2") + '" />';
+          out += '<circle cx="' + s.x + '" cy="' + s.y + '" r="' + (s.r - 4) + '" fill="' + s.color + '" opacity="' + (sel ? "0.22" : "0.1") + '" />';
+          out += '<text x="' + s.x + '" y="' + (s.y + 4) + '" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">' + esc(s.short || "jstack") + "</text>";
+          out += "</g>";
+        });
+
+        svg.innerHTML = out;
+        svg.querySelectorAll(".svg-hit").forEach((g) => {
+          const pick = () => { state.skillId = g.getAttribute("data-skill"); save(); renderConstellation(); };
+          g.addEventListener("click", pick);
+          g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+        });
+
+        const cur = SKILLS.find((s) => s.id === state.skillId) || SKILLS[0];
+        document.getElementById("constellation-inspector").innerHTML =
+          '<div class="row-between"><span class="badge mono">' + esc(cur.cluster) + '</span><span class="muted mono">' + esc(cur.path) + "</span></div>" +
+          '<h3 class="h2 mono">' + esc(cur.id) + "</h3>" +
+          '<div class="mono t-pri" style="font-size:12px;">' + esc(cur.modes) + "</div>" +
+          '<p class="muted">' + esc(cur.desc) + "</p>" +
+          '<div class="muted"><strong style="color:var(--foreground);">Playbooks: </strong><span class="mono">' + esc(cur.playbooks.join(" · ")) + "</span></div>";
+
+        document.getElementById("playbook-lanes").innerHTML = PLAYBOOK_LANES.map((lane) =>
+          '<div class="subcard stack-sm">' +
+            '<div class="row"><span class="dot" style="background:' + lane.color + '"></span><span class="h3">' + esc(lane.lane) + "</span></div>" +
+            '<div class="row">' +
+              lane.items.map((p) => '<span class="chip mono ' + (p.includes("(NEW)") ? "chip-hi" : "") + '">' + esc(p) + "</span>").join("") +
+            "</div>" +
+          "</div>"
+        ).join("");
+      }
+
+      function renderTabs() {
+        ["loop", "dag", "ops", "constellation"].forEach((t) => {
+          const active = state.tab === t;
+          document.getElementById("tab-" + t).setAttribute("aria-selected", active ? "true" : "false");
+          document.getElementById("panel-" + t).hidden = !active;
+        });
+      }
+
+      function renderAll() {
+        applyTheme();
+        renderTabs();
+        renderLoop();
+        renderDag(false);
+        renderLife();
+        renderConstellation();
+      }
+
+      ["loop", "dag", "ops", "constellation"].forEach((t) => {
+        document.getElementById("tab-" + t).addEventListener("click", () => {
+          state.tab = t;
+          save();
+          renderTabs();
+          if (t === "dag") animateGantt();
+        });
+      });
+
+      function stopTour() {
+        if (tourTimer) {
+          clearInterval(tourTimer);
+          tourTimer = null;
+          document.getElementById("loop-play").textContent = "Play Tour";
+        }
+      }
+
+      document.getElementById("loop-prev").addEventListener("click", () => {
+        stopTour(); state.loopAll = false; state.loopStep = (state.loopStep - 1 + STAGES.length) % STAGES.length; save(); renderLoop();
+      });
+      document.getElementById("loop-next").addEventListener("click", () => {
+        stopTour(); state.loopAll = false; state.loopStep = (state.loopStep + 1) % STAGES.length; save(); renderLoop();
+      });
+      document.getElementById("loop-all").addEventListener("click", () => {
+        stopTour(); state.loopAll = !state.loopAll; save(); renderLoop();
+      });
+      document.getElementById("loop-play").addEventListener("click", () => {
+        if (tourTimer) { stopTour(); return; }
+        state.loopAll = false;
+        renderLoop();
+        tourTimer = setInterval(() => {
+          state.loopStep = (state.loopStep + 1) % STAGES.length;
+          save();
+          renderLoop();
+        }, 1900);
+        document.getElementById("loop-play").textContent = "Pause Tour";
+      });
+
+      document.querySelectorAll("#factory-svg .svg-hit").forEach((g) => {
+        const pick = () => { stopTour(); state.loopStep = Number(g.getAttribute("data-fstep")); save(); renderLoop(); };
+        g.addEventListener("click", pick);
+        g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+      });
+
+      document.querySelectorAll("[data-dag]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.dagMode = btn.getAttribute("data-dag");
+          state.dagNode = state.dagMode === "arena" ? "arena" : state.dagMode === "swarm" ? "c3" : "c2";
+          save();
+          renderDag(true);
+        });
+      });
+      document.getElementById("dag-replay").addEventListener("click", () => animateGantt());
+
+      document.querySelectorAll("#dag-svg .svg-hit").forEach((g) => {
+        const pick = () => { state.dagNode = g.getAttribute("data-dnode"); save(); renderDag(false); };
+        g.addEventListener("click", pick);
+        g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+      });
+
+      document.querySelectorAll("[data-life]").forEach((btn) => {
+        btn.addEventListener("click", () => { state.life = btn.getAttribute("data-life"); save(); renderLife(); });
+      });
+
+      document.getElementById("map-search").addEventListener("input", (e) => {
+        state.search = e.target.value;
+        save();
+        renderConstellation();
+      });
+
+      document.getElementById("btn-theme").addEventListener("click", () => {
+        state.theme = state.theme === "dark" ? "light" : "dark";
+        save();
+        applyTheme();
+      });
+
+      document.getElementById("btn-reset").addEventListener("click", () => {
+        stopTour();
+        state = { ...DEFAULTS };
+        try { window.localStorage.removeItem(STORAGE_KEY); } catch (_e) {}
+        renderAll();
+      });
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
