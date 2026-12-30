@@ -1,4 +1,4 @@
-# Product Strategy & Software Factory Principles (6)
+# Product Strategy & Software Factory Principles (7)
 
 ## Product Management & Strategy (4)
 
@@ -7,7 +7,8 @@
 3. **Epistemic Honesty.** Separate observed truth from founder conviction from untested guess. Tag major product and market claims explicitly as `[Validated]` (with evidence source), `[Conviction / Bet]` (binding taste/strategy bet), or `[Hypothesis]` (requires cheap discovery or a single-HTML prototype before heavy build investment).
 4. **Executable Taste.** Coding agents cannot execute adjectives like *"clean"* or *"premium."* Express product taste as concrete mechanisms: `"This, Not That"` contrasts, quantified latency/click/WCAG bars, required empty/loading/error/undo states, and explicit UX Smell Tests that block shipping when tripped.
 
-## Software Factory Governance (2)
+## Software Factory Governance (3)
 
 5. **System-Layer Guardrails, Never Prompt-Only Safety.** Never rely on polite prompt instructions (*"please don't touch production or leak secrets"*) as a security boundary. Enforce isolation, short-lived OIDC identities, default-deny egress proxies, zero production credentials, deterministic hooks, and independent **holdout scenario** verification at the infrastructure and harness layer.
 6. **Compound Every Lesson.** Every caught bug, production trace failure, PR review correction, or product drift finding must permanently upgrade the factory's shared memory: convert into a regression test / holdout scenario, a mechanical lint (`compound` `CORRECT`), a Product Decision Record (`PDR-NNN`), an ADR, or a sharper skill (`compound` `REFLECT`).
+7. **Enable With AI, Shift Compute Left (L4 → L0).** AI should *enable* everything that deterministic code alone or human scale cannot — never replace code that can be deterministic. Choose the lowest viable compute tier (**L0 Deterministic Code → L1 Classical ML → L2 Decision Model / Single LLM Task → L3 Predefined LLM Workflow → L4 Autonomous Agent**). Start every non-deterministic step with a golden eval dataset and pass cutoff, log every input, output, tool trajectory, confidence score (`0..1`), and user outcome, route low-confidence items to human curation, and continuously distill repeated AI trajectories back left into classical ML or deterministic fast-paths.

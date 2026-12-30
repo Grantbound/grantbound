@@ -147,6 +147,15 @@ markets rather than merely shrinking), all-hands hackathons, and systematically
 moving top-5% AI power users out of the **"wizard tower"** into the **"town
 square"** via shared templates and skills.
 
+### 8. AI Enables Everything, Shifts Compute Left (L4 → L0)
+An AI-native product does **not** use LLMs or agents for everything — it uses AI
+to *enable* capabilities impossible with code alone or human scale, while
+defaulting to the cheapest, most deterministic tier (**L0 Deterministic Code →
+L1 Classical ML → L2 Single LLM Task → L3 Predefined Workflow → L4 Autonomous
+Agent**). Every AI step starts with a golden eval, logs full inputs/outputs,
+confidence scores, and user outcomes, and feeds periodic distillation jobs that
+shrink runtime AI surface area back into classical ML or deterministic code.
+
 ---
 
 ## 5-Step AI Adoption Maturity Ladder (Behavioral Quick-Ref)

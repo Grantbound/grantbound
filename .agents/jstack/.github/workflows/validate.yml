@@ -46,10 +46,12 @@ jobs:
           bun run typecheck
           bun test watch-pr
 
-      - name: Run UI & CSS audits on factory cockpit
+      - name: Run UI & CSS audits on factory cockpit & visual explainer
         run: |
           python3 -B skills/ux-design/scripts/design_audit.py docs/factory-cockpit.html --strict
           node skills/unslop/scripts/css-audit.js docs/factory-cockpit.html
+          python3 -B skills/ux-design/scripts/design_audit.py docs/jstack-visual-explainer.html --strict
+          node skills/unslop/scripts/css-audit.js docs/jstack-visual-explainer.html
 
       - name: Smoke-test fact collector & verify docs/code-map.md freshness
         run: |
@@ -57,3 +59,11 @@ jobs:
           python3 -B -W error skills/system-atlas/scripts/gather_facts.py --repo . --mode pr --base HEAD > /dev/null
           python3 -B -W error skills/system-atlas/scripts/gather_facts.py --repo . --mode codemap > /tmp/code-map.check.md
           diff -u docs/code-map.md /tmp/code-map.check.md
+
+      - name: Enforce docs/factory-cockpit.html update on every PR
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qx "docs/factory-cockpit.html" || {
+            echo "::error::Every PR must update docs/factory-cockpit.html (system-atlas BRIEF + VISUAL-EXPLAINER)."
+            exit 1
+          }

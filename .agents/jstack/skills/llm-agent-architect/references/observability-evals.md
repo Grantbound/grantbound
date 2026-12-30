@@ -13,6 +13,8 @@ You need three layers of observability:
 2. **Behavioral:** What the agent actually did (traces of every step)
 3. **Quality:** Was the output correct, grounded, and safe? (evals)
 
+> **Shift-Left & Distillation:** For the L0–L4 compute escalation ladder, mandatory `confidence` envelopes, `ai_invocation_log` / `user_outcome_event` JSON schemas, TypeScript/Python eval-first wrappers, and automated distillation jobs that push repeated LLM/agent trajectories left into classical ML or deterministic code, read [`shift-left-and-distillation.md`](shift-left-and-distillation.md).
+
 ---
 
 ## The Tracing Foundation

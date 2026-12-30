@@ -26,6 +26,16 @@
    - Built-in toolbar/switcher bar to flip between variants, toggle realistic UI states (`populated`, `empty`, `loading`, `error`), and **Reset / Clear State** back to clean defaults.
    - Interactive controls actually work and **persist state to `localStorage` or `IndexedDB`** (filtering, CRUD edits, modals via native `<dialog>`, form validation, drag/click feedback, inline state transitions) so reloading preserves changes until reset.
 4. **Self-verify the file:** Open/render it in a headless browser (Playwright/CDP if available) or audit with `ux-design/scripts/design_audit.py` + `unslop/scripts/css-audit.js` to confirm zero JS console errors, crisp layout across desktop/mobile widths, working variant switching, state surviving a page reload via `localStorage`/`IndexedDB`, and clean restoration via **Reset / Clear State**.
-5. **Observe & recommend:** Summarize each variant's strengths, trade-offs, and PSP taste alignment in a tight comparison table, state your concrete recommendation, and hand off the chosen direction to `playbooks/spec-and-scenarios.md` or `playbooks/feature.md`.
+5. **Observe, recommend & pause for final prototype approval:** Summarize each variant's strengths, trade-offs, and PSP taste alignment in a tight comparison table and state your concrete recommendation. **Stop here and wait for the operator to explicitly approve the final prototype (or request another iteration)** before moving to `playbooks/spec-and-scenarios.md` or `playbooks/feature.md` — never jump straight into production code without approval.
 
-**Reply:** Exact file path to the single self-contained `.html` mockup (confirming it opens directly in any browser with zero local server and persists state to `localStorage`/`IndexedDB` with a Reset/Clear option), variant comparison table, what you observed, and your recommended direction.
+---
+
+## AI-Native Product Prototypes (When Prototyping AI-Enabled Products)
+
+When the product under test uses ML, LLM tasks, workflows, or agents, make the prototype prove **AI-enables-everything and shift-left discipline** directly in the interactive experience (using realistic simulated/mock server responses in-browser — still zero local server):
+
+- **Show the compute tier (`L0–L4`):** Tag each automated step with its tier (`L0 Deterministic`, `L1 Classical ML`, `L2 LLM Task`, `L3 Workflow`, `L4 Agent`) and make at least one variant compare a leaner lower-tier fast-path against a heavier agentic path.
+- **Surface confidence & HITL curation:** Display per-step confidence scores (`0.0–1.0`), include a toggleable **Low-Confidence Review** state where a human corrects an uncertain output and promotes it into the golden eval set.
+- **Expose mock telemetry & shift-left visibility:** Include a lightweight collapsible drawer/tab showing the simulated `ai_invocation_log`, `user_outcome_event`, and golden eval pass rate so stakeholders see how the system logs data to shift left over time.
+
+**Reply:** Exact file path to the single self-contained `.html` mockup (confirming it opens directly in any browser with zero local server and persists state to `localStorage`/`IndexedDB` with a Reset/Clear option), variant comparison table, what you observed, your recommended direction, and a prompt for explicit final-prototype approval.

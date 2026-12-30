@@ -3,7 +3,7 @@ name: jstack-mode
 description: >-
   Unified Product Management, Architecture, Engineering, DevOps, Production
   Ops, and Software Factory operating mode for jstack. Routes every non-trivial
-  task to one of 23 playbooks across product strategy (PSP-first gate),
+  task to one of 24 playbooks across product strategy (PSP-first gate),
   discovery, SDD specs with Execution-DAG concurrency plans and holdout
   scenarios, single-HTML prototypes, legacy repo hardening, system/code/DB/API
   architecture, UX, security, Living System Atlas & PR review surfaces,
@@ -34,9 +34,10 @@ The front-door operating system for a **Product Management + Software Engineerin
 4. **Main-Agent-First Execution & Subagent Discipline:** Default to the **single-threaded main agent** reading target code directly and writing all production code cleanly. Spawn subagents only under an explicit role declared on line 2 of the kickoff (after line 1 `Read <abs-path-to-this-folder>/worker.md before anything else.`):
    - **`ROLE: SCOUT` (Default):** External research, noisy log/trace/transcript extraction, wide `file:line` pointer sweeps, disposable-CDE `ARENA` option bakeoffs (3-5 options tested end-to-end returning Option Evidence Reports), or high-risk independent verification (`HOLDOUT-SCENARIOS` / `INTERROGATE`). **Zero main-repo writes; strict leaf (no child subagents).**
    - **`ROLE: SLICE-OWNER` (Explicit User-Invoked Writer `SWARM` Only):** Launched *only* after the human operator explicitly approves parallel lanes on the plan's **Execution DAG**. Each `SLICE-OWNER` acts as a peer main coding agent in its isolated worktree/CDE and obeys the exact same subagent rules (**zero nested Writer `SWARM`s**; depth-1 `SCOUT`s only, max 2-3 for an unexpected local `ARENA` fork, with ADE nesting fallback).
-5. **Prototypes are ALWAYS single self-contained `.html` files:** Any UI, product, workflow, or interactive fork settleable by observation runs `playbooks/prototype.md` and outputs **one standalone `.html` file** (zero build step, zero local server, CDNs allowed, **at least 3 distinct variants** behind a built-in variant switcher, interactive state persisted to `localStorage` or `IndexedDB` with a **Reset / Clear** button) that opens directly in any browser via `file://`.
-6. **Evidence Before Edit, Shift Left, Restart on Divergence:** State the exact proof artifact *before* editing code. On any operator correction of a preventable mistake, trigger `compound` (`SHIFT-LEFT`) to convert it into a type, lint, or test and delete duplicate prose. If an agent trajectory diverges after 2 failed correction loops, discard the polluted branch, sharpen the spec, and restart cleanly.
-7. **Automatic skill triggers:**
+5. **Pre-Implementation Approval Gate (Mandatory):** Never start implementing production code (features, UI, refactors, scaffolding, or schema migrations) until the user has explicitly approved a **final prototype** (`playbooks/prototype.md`) or a **final design/spec document** (`docs/specs/<slug>-prd.md`, `docs/specs/<slug>-plan.md`, ADR, or concise design spec). Reversible pre-approval exploration (reading code, read-only probes, drafting specs/plans, building throwaway single-HTML prototypes, or running `ARENA` disposable-CDE scouts) proceeds without stalling; only trivial 1-file bug fixes/typos (after reproducing root cause) or an explicit user instruction to skip the spec may bypass this gate.
+6. **Prototypes are ALWAYS single self-contained `.html` files:** Any UI, product, workflow, or interactive fork settleable by observation runs `playbooks/prototype.md` and outputs **one standalone `.html` file** (zero build step, zero local server, CDNs allowed, **at least 3 distinct variants** behind a built-in variant switcher, interactive state persisted to `localStorage` or `IndexedDB` with a **Reset / Clear** button) that opens directly in any browser via `file://`.
+7. **Evidence Before Edit, Shift Left, Restart on Divergence:** State the exact proof artifact *before* editing code. On any operator correction of a preventable mistake, trigger `compound` (`SHIFT-LEFT`) to convert it into a type, lint, or test and delete duplicate prose. If an agent trajectory diverges after 2 failed correction loops, discard the polluted branch, sharpen the spec, and restart cleanly.
+8. **Automatic skill triggers:**
    - Strategy / PSP / triage / drift → `product-strategy-philosophy`
    - Fuzzy domain naming, prompt deepening, SDD PRD, Execution DAG, or Holdout Scenarios → `spec-prd`
    - Code boundaries (`MICRO`), Type 1 system/DB/ADR design (`SYSTEM`), DB/data lifecycle (`data-lifecycle.md`), or API contracts (`api-contracts.md`) → `architect`
@@ -54,23 +55,23 @@ The front-door operating system for a **Product Management + Software Engineerin
    - Async human catch-up, TSV decision trails, or docs/PR writing → `communicate`
    - Multi-op programmable levers / keyless parallel Python SDKs → `task-as-code`
    - Org maturity, 11 Factory Primitives, FinOps, or governance → `ai-native-organization`
-   - Domain specialists (load on demand): `llm-agent-architect`, `prompt-engineering`, `machine-learning-engineer`, `chrome-developer`, `formal-verification`
-8. **Cite real principles:** When a principle from the index below changes a real decision, read its file under `principles/` and name the principle + the specific choice it changed in your reply.
+    - Domain specialists (load on demand): `llm-agent-architect` (including `references/shift-left-and-distillation.md`), `prompt-engineering`, `machine-learning-engineer`, `chrome-developer`, `formal-verification`
+9. **Cite real principles:** When a principle from the index below changes a real decision, read its file under `principles/` and name the principle + the specific choice it changed in your reply.
 
 ---
 
-## Principles Index (30 Principles in `principles/`)
+## Principles Index (31 Principles in `principles/`)
 
 Read the relevant file under [`principles/`](principles/) before applying:
 
 - **Core ([`principles/core.md`](principles/core.md)):** Minimal Footprint (Minimum Viable Change) · Foundational Thinking · Redesign from First Principles · Attack the Premise · Subtract Before You Add · Minimize Reader Load · Outcome-Oriented Execution · Experience First · Exhaust the Design Space · Build the Lever
 - **Architecture ([`principles/architecture.md`](principles/architecture.md)):** Model the Domain · Boundary Discipline · Type System Discipline (Language-Agnostic) · Make Operations Idempotent · Migrate Callers Then Delete Legacy APIs · Separate Before Serializing Shared State
 - **Verification, Delegation & Meta ([`principles/verification-and-delegation.md`](principles/verification-and-delegation.md)):** Prove It Works · Fix Root Causes · Sequence Work into Verifiable Units · Test Behavior, Not Implementation · Explain the Number · Guard the Context Window · Never Block on the Human · Encode Lessons in Structure
-- **Product & Factory ([`principles/product-and-factory.md`](principles/product-and-factory.md)):** Opposite Test & Anti-Goals · Abstraction Laddering (L0→L3) · Epistemic Honesty · Executable Taste · System-Layer Guardrails, Never Prompt-Only Safety · Compound Every Lesson
+- **Product & Factory ([`principles/product-and-factory.md`](principles/product-and-factory.md)):** Opposite Test & Anti-Goals · Abstraction Laddering (L0→L3) · Epistemic Honesty · Executable Taste · System-Layer Guardrails, Never Prompt-Only Safety · Compound Every Lesson · Enable With AI, Shift Compute Left (L4 → L0)
 
 ---
 
-## Playbooks (23 Total in `playbooks/`)
+## Playbooks (24 Total in `playbooks/`)
 
 | Category | Playbook | Use When |
 |---|---|---|
@@ -79,11 +80,12 @@ Read the relevant file under [`principles/`](principles/) before applying:
 | **PM & Strategy** | [`product-discovery.md`](playbooks/product-discovery.md) | Proactive roadmap/opportunity discovery, `REFRAME`, hypothesis testing, and prototype bakeoffs. |
 | **PM & Strategy** | [`spec-and-scenarios.md`](playbooks/spec-and-scenarios.md) | Write an executable vertical-slice SDD PRD, Execution DAG, `feature_list.json`, ADR, UX contract, and Holdout Scenarios. |
 | **PM & Strategy** | [`product-drift-audit.md`](playbooks/product-drift-audit.md) | Audit PSP vs. shipped codebase, UI, backlog, and agent instructions for silent drift. |
+| **Engineering** | [`ai-shift-left.md`](playbooks/ai-shift-left.md) | Design AI-enabled features on the lowest compute tier (`L0→L4`), build golden evals first, enforce I/O + confidence logging, and distill trajectories left into ML/code. |
 | **Engineering** | [`repo-hardening.md`](playbooks/repo-hardening.md) | Trace-driven "First 2 Weeks" legacy repo hardening: dead code, zero suppressions, fast hermetic checks. |
 | **Engineering** | [`investigation.md`](playbooks/investigation.md) | Read-only `HOW`, `WHY`, `TEACH`, `BLAST-RADIUS`, or `RECALL` questions. |
-| **Engineering** | [`feature.md`](playbooks/feature.md) | Build new or changed behavior directly in the main agent with PSP gate, Execution-DAG check, Evidence-Before-Edit, and live proof. |
-| **Engineering** | [`bug-fix.md`](playbooks/bug-fix.md) | Reproduce on the real surface, prove `Root cause: X because Y`, fix with TDD/proof. |
-| **Engineering** | [`refactoring.md`](playbooks/refactoring.md) | Behavior-preserving structural improvement reducing reader load. |
+| **Engineering** | [`feature.md`](playbooks/feature.md) | Build new or changed behavior directly in the main agent after final prototype or design/spec approval, with PSP gate, Execution-DAG check, and live proof. |
+| **Engineering** | [`bug-fix.md`](playbooks/bug-fix.md) | Reproduce on the real surface, prove `Root cause: X because Y`, fix with TDD/proof (trivial 1-file fixes proceed directly; multi-file/structural fixes pause for brief fix-spec approval). |
+| **Engineering** | [`refactoring.md`](playbooks/refactoring.md) | Behavior-preserving structural improvement reducing reader load (requires approved design/spec before editing). |
 | **Engineering** | [`db-migration.md`](playbooks/db-migration.md) | Zero-downtime expand-contract schema/data migrations with lock safety, throttled backfills, rehearsal, and `EXPLAIN ANALYZE`. |
 | **Engineering** | [`prototype.md`](playbooks/prototype.md) | Settle product/UX forks cheaply with a **single self-contained browser-openable `.html` mockup** (≥3 variants). |
 | **Engineering** | [`performance.md`](playbooks/performance.md) | Runtime/trace forensics, one-off perf fixes, iterative metric hillclimbing, or open-loop load testing. |
@@ -102,9 +104,9 @@ Read the relevant file under [`principles/`](principles/) before applying:
 
 ## Autonomy, Candor & Human Interrupt Gates
 
-- **Proceed on reversible work:** Do not stall asking permission for reversible local code, tests, analysis, or throwaway prototypes (`never-block-on-the-human`).
+- **Proceed on reversible pre-approval exploration & post-approval execution:** Do not stall asking permission for codebase reading, analysis, drafting specs/plans, building throwaway single-HTML prototypes, running `ARENA` disposable-CDE scouts, or writing tests and code *after* the design/prototype is approved (`never-block-on-the-human`). Trivial 1-file bug fixes/typos may also proceed directly after reproducing root cause.
 - **Always pause at Human Interrupt Gates & Irreversible Actions:**
-  1. **Spec, Type-1 Architecture & Execution-DAG Concurrency Approval** (choosing Serial default vs. explicitly authorizing Writer `SWARM` on disjoint DAG lanes)
+  1. **Final Prototype or Design/Spec Approval (Pre-Implementation Gate):** Mandatory before starting production code implementation for features, UI, refactors, scaffolding, or migrations — includes Type-1 architecture and choosing Serial default vs. explicitly authorizing Writer `SWARM` on disjoint DAG lanes.
   2. **Final Merge / Release / Production Deploy** (unless explicitly pre-authorized in the current queue/turn)
   3. **Irreversible Writes:** force-push to shared branches, production rollbacks/traffic shifts, data deletion, external customer messages, billing/security policy changes
 - **Candor over sycophancy:** `"No"` is an acceptable answer. Push back plainly when an approach violates a PSP Anti-Goal, adds unnecessary complexity, or fails to earn its place.
